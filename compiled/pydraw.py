@@ -1008,10 +1008,115 @@ def verify_keywords(kwargs, allowed, method: str, case_sensitive: bool = True):
         if comparison not in allowed:
             raise InvalidArgumentError(f"{method}: unknown keyword '{keyword}'.")
 
+"""
+pydraw.serial -- turning pydraw's own value types into JSON and back.
+
+Nothing here knows about networking. json.dumps takes `default=encode` and
+json.loads takes `object_hook=decode`; anything else that wants to write a value
+to a file gets the same for free.
+"""
+
+__all__ = ['serializable', 'encode', 'decode', 'is_serializable', 'TAG', 'VALUE']
+
+# Short, because these ride along with every value that uses them. '~' is not a
+# character anybody puts in a state key by accident, and a game that does is still
+# safe -- see decode().
+TAG = '~'
+VALUE = 'v'
+
+#: tag name -> the class that answers to it, filled in by @serializable
+_TYPES = {}
+
+
+def serializable(cls=None, *, name: str = None):
+    """
+    Register a value type as something pydraw can send and rebuild.
+
+    Usable bare (@serializable) or with a name (@serializable(name='Color')). The
+    name is what travels, so it is the thing to keep stable -- renaming the class
+    is free, renaming the tag is a change to the wire.
+    """
+
+    def register(target):
+        for required in ('__serialize__', '__deserialize__'):
+            if not hasattr(target, required):
+                raise TypeError(
+                    f'{target.__name__} cannot be serializable without '
+                    f'{required}(); see pydraw/serial.py for the two methods.')
+
+        tag = name if name is not None else target.__name__
+        existing = _TYPES.get(tag)
+        if existing is not None and existing is not target:
+            raise TypeError(
+                f'two classes both want to travel as {tag!r}: '
+                f'{existing.__name__} and {target.__name__}. Give one of them '
+                f'@serializable(name=...) of its own.')
+
+        _TYPES[tag] = target
+        return target
+
+    return register if cls is None else register(cls)
+
+
+def is_serializable(value) -> bool:
+    """Whether this particular object can go on the wire and come back itself."""
+    return type(value) in _TYPES.values()
+
+
+def encode(value):
+    """
+    json.dumps(default=...): a registered value as the tagged form.
+
+    json only calls this for what it could not handle itself, so numbers, strings
+    and containers never reach here and pay nothing.
+    """
+    for tag, cls in _TYPES.items():
+        if type(value) is cls:
+            return {TAG: tag, VALUE: value.__serialize__()}
+
+    # The thing they actually want is for each player to draw one of their own, we don't encourage
+    # the lazy way of just trying to serialize the renderables themselves.
+    if hasattr(value, '_screen'):
+        advice = ('a sprite belongs to the screen it was drawn on, and every other '
+                  'player has a screen of their own -- send what they need to draw '
+                  'it (a position, a size, a color) rather than the object')
+    else:
+        advice = ('only numbers, strings, lists, dicts and pydraw values (Color, '
+                  'Location) can go on the wire')
+
+    raise TypeError(f'a {type(value).__name__} cannot be sent to other '
+                    f'players: {advice}.')
+
+
+def decode(mapping: dict):
+    """
+    json.loads(object_hook=...): the tagged form back into the real thing.
+
+    Deliberately fussy. This runs on every dict that arrives, including ones a game
+    made itself, so it rebuilds only what is exactly the shape encode() writes and
+    names a type we actually know. A game whose own state happens to hold a '~' key
+    is left alone rather than mangled.
+    """
+    if len(mapping) != 2 or TAG not in mapping or VALUE not in mapping:
+        return mapping
+
+    cls = _TYPES.get(mapping[TAG])
+    if cls is None:
+        return mapping
+
+    try:
+        return cls.__deserialize__(mapping[VALUE])
+    except Exception:                                        # noqa: BLE001
+        # Rebuilding failed, so the payload is not what this tag promised. Handing
+        # back the plain dict keeps one odd value from ending the whole game.
+        return mapping
+
 # from pydraw.errors import *
 from typing import Tuple, Union, cast, overload as _overload
+# from pydraw.serial import serializable
 
 
+@serializable
 class Color:
     """
     An immutable class that contains a color values, usually by name or RGB.
@@ -1164,8 +1269,11 @@ class Color:
         return Color(self.__value__())
 
     def __str__(self):
+        # The braces below hold three values, not one -- so this is a tuple, and a
+        # tuple prints its own brackets. Interpolate the numbers separately or the
+        # parentheses come out doubled: '((255, 0, 0))'.
         if self._mode == 0:
-            string = f'({self._r, self._g, self._b})'
+            string = f'({self._r}, {self._g}, {self._b})'
         elif self._mode == 1:
             string = self._name
         else:
@@ -1232,8 +1340,44 @@ class Color:
         import random
         return random.choice(_ALL_COLORS).clone()
 
+    def __serialize__(self):
+        """
+        How this color was asked for, so it arrives asked for the same way.
+
+        Sending the rgb of every color would be simpler and would compare equal
+        -- Color('red') and Color(255, 0, 0) already do -- but a named color that
+        turned into numbers in transit would print as '(255, 0, 0)' on every other
+        machine, and that is a difference somebody would eventually have to chase.
+        """
+        if self._mode == 1:
+            return self._name
+        if self._mode == 2:
+            return self._hex_value
+        return [self._r, self._g, self._b]
+
+    @classmethod
+    def __deserialize__(cls, data):
+        # Whatever arrived under a Color tag, so it is checked rather than trusted.
+        # The constructor turns down anything else on its own, and pydraw.serial
+        # treats that as "not really a Color" and hands back the plain dict.
+        if isinstance(data, (list, tuple)):
+            return cls(*data)
+        if isinstance(data, str):
+            return cls(data)
+        raise ValueError(f'a Color is a name, a hex string, or three numbers; '
+                         f'received {data!r}')
+
     def __repr__(self):
-        return self.__str__()
+        """
+        The unambiguous form -- what you would type to get this Color back.
+
+        Kept apart from __str__, which is the plain one a person reads: there, a
+        named color is simply its name. This is what turns up in an error message
+        and in a debugger, where 'red' on its own does not even say it is a Color.
+        """
+        if self._mode == 0:
+            return f'Color({self._r}, {self._g}, {self._b})'
+        return f'Color({str(self)!r})'
 
 
 Color.NONE = Color('')
@@ -1905,11 +2049,13 @@ _COLOR_TABLE = {
 _ALL_COLORS = tuple(Color(name) for name in _COLOR_TABLE)
 
 # from pydraw.errors import *
+# from pydraw.serial import serializable
 # from pydraw.util import verify_keywords
 from typing import Tuple, overload as _overload
 import math
 
 
+@serializable
 class Location:
     """A two-dimensional coordinate.
 
@@ -2186,6 +2332,21 @@ class Location:
         """
 
         return Location._raw(self._x, self._y)
+
+    def __serialize__(self):
+        return [self._x, self._y]
+
+    @classmethod
+    def __deserialize__(cls, data):
+        # Checked rather than trusted. This is handed whatever arrived under a
+        # Location tag, and a string would index just as happily as a pair --
+        # 'no' would quietly become Location('n', 'o') instead of being refused.
+        if not isinstance(data, (list, tuple)) or len(data) != 2:
+            raise ValueError(f'a Location is a pair of numbers; received {data!r}')
+        x, y = data
+        if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+            raise ValueError(f'a Location is a pair of numbers; received {data!r}')
+        return cls._raw(x, y)
 
     def __str__(self):
         return f'(X: {self._x}, Y: {self._y})'
@@ -3272,8 +3433,12 @@ INPUT_TYPES = [
     'mousemove',
     'keydown',
     'keyup',
-    'keypress'
+    'keypress',
 ]
+
+# These callbacks are dispatched by Network, independently of the backend.
+NETWORK_HANDLERS = ('playerjoin', 'playerquit', 'networkevent')
+
 
 def _default_runtime():
     # from pydraw.backends.tk import TkRuntime
@@ -3324,6 +3489,7 @@ class Screen:
         self._pending_scene = None
         self._scene_frame_time = None
 
+        self._frame_hooks = []
         self.registry = {}  # The input function registry (stores input callbacks)
 
     def title(self, title: str = None) -> str:
@@ -3777,7 +3943,7 @@ class Screen:
         self.reset()
 
         for (name, function) in inspect.getmembers(scene, predicate=inspect.ismethod):
-            if name.lower() not in INPUT_TYPES:
+            if name.lower() not in INPUT_TYPES and name.lower() not in NETWORK_HANDLERS:
                 continue
 
             self.registry[name.lower()] = function
@@ -3920,15 +4086,23 @@ class Screen:
         self._last_frame_time = completed_at
         return frame_time
 
+    def on_frame(self, hook) -> None:
+        """Run a zero-argument callback each frame after input and before Scene.update()."""
+        if not callable(hook):
+            raise InvalidArgumentError(
+                f'Screen#on_frame(): expected a callable; received {type(hook)} ({hook!r}).'
+            )
+        self._frame_hooks.append(hook)
+
     def update(self) -> None:
         """
         Process and present one complete frame.
 
         The frame order is: poll pending input, run each input callback
-        synchronously, advance the active Scene once, and present the render
+        synchronously, run frame hooks, advance the Scene, and present the render
         batch produced by that work. Input callbacks and the Scene step are
         therefore visible in the same frame. Scene transitions requested by
-        either stage are applied at a safe frame boundary before presentation.
+        callbacks are applied at a safe frame boundary before presentation.
         This method is not reentrant; calling ``update()`` from a callback (or
         another update) raises ``PydrawError``.
 
@@ -3941,6 +4115,9 @@ class Screen:
         try:
             for event in self._backend.poll_events():
                 self._dispatch_input_event(event)
+            self._apply_pending_scene()
+            for hook in self._frame_hooks:
+                hook()
             self._apply_pending_scene()
             self._update_scene()
             self._apply_pending_scene()
@@ -4044,7 +4221,7 @@ class Screen:
         frm = inspect.stack()[1]
         mod = inspect.getmodule(frm[0])
         for (name, function) in inspect.getmembers(mod, inspect.isfunction):
-            if name.lower() not in INPUT_TYPES:
+            if name.lower() not in INPUT_TYPES and name.lower() not in NETWORK_HANDLERS:
                 continue
 
             self.registry[name.lower()] = function
@@ -4053,7 +4230,7 @@ class Screen:
         self._listen()
 
     def _listen(self):
-        self._backend.set_handlers(tuple(self.registry))
+        self._backend.set_handlers(tuple(name for name in self.registry if name in INPUT_TYPES))
         self._backend.listen()
 
     class Key:

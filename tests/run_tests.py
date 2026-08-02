@@ -29,6 +29,7 @@ SUITES = {
     'headless': (
         'color_test',
         'location_test',
+        'network_test',
         'overload_test',
         'public_api_test',
         'render_test',

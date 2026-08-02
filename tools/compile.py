@@ -13,6 +13,7 @@ input_files = [
     'pydraw/overload.py',
     'pydraw/errors.py',
     'pydraw/util.py',
+    'pydraw/serial.py',
     'pydraw/color.py',
     'pydraw/location.py',
     'pydraw/events.py',

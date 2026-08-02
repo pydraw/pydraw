@@ -17,8 +17,12 @@ INPUT_TYPES = [
     'mousemove',
     'keydown',
     'keyup',
-    'keypress'
+    'keypress',
 ]
+
+# These callbacks are dispatched by Network, independently of the backend.
+NETWORK_HANDLERS = ('playerjoin', 'playerquit', 'networkevent')
+
 
 def _default_runtime():
     from pydraw.backends.tk import TkRuntime
@@ -69,6 +73,7 @@ class Screen:
         self._pending_scene = None
         self._scene_frame_time = None
 
+        self._frame_hooks = []
         self.registry = {}  # The input function registry (stores input callbacks)
 
     def title(self, title: str = None) -> str:
@@ -522,7 +527,7 @@ class Screen:
         self.reset()
 
         for (name, function) in inspect.getmembers(scene, predicate=inspect.ismethod):
-            if name.lower() not in INPUT_TYPES:
+            if name.lower() not in INPUT_TYPES and name.lower() not in NETWORK_HANDLERS:
                 continue
 
             self.registry[name.lower()] = function
@@ -665,15 +670,23 @@ class Screen:
         self._last_frame_time = completed_at
         return frame_time
 
+    def on_frame(self, hook) -> None:
+        """Run a zero-argument callback each frame after input and before Scene.update()."""
+        if not callable(hook):
+            raise InvalidArgumentError(
+                f'Screen#on_frame(): expected a callable; received {type(hook)} ({hook!r}).'
+            )
+        self._frame_hooks.append(hook)
+
     def update(self) -> None:
         """
         Process and present one complete frame.
 
         The frame order is: poll pending input, run each input callback
-        synchronously, advance the active Scene once, and present the render
+        synchronously, run frame hooks, advance the Scene, and present the render
         batch produced by that work. Input callbacks and the Scene step are
         therefore visible in the same frame. Scene transitions requested by
-        either stage are applied at a safe frame boundary before presentation.
+        callbacks are applied at a safe frame boundary before presentation.
         This method is not reentrant; calling ``update()`` from a callback (or
         another update) raises ``PydrawError``.
 
@@ -686,6 +699,9 @@ class Screen:
         try:
             for event in self._backend.poll_events():
                 self._dispatch_input_event(event)
+            self._apply_pending_scene()
+            for hook in self._frame_hooks:
+                hook()
             self._apply_pending_scene()
             self._update_scene()
             self._apply_pending_scene()
@@ -789,7 +805,7 @@ class Screen:
         frm = inspect.stack()[1]
         mod = inspect.getmodule(frm[0])
         for (name, function) in inspect.getmembers(mod, inspect.isfunction):
-            if name.lower() not in INPUT_TYPES:
+            if name.lower() not in INPUT_TYPES and name.lower() not in NETWORK_HANDLERS:
                 continue
 
             self.registry[name.lower()] = function
@@ -798,7 +814,7 @@ class Screen:
         self._listen()
 
     def _listen(self):
-        self._backend.set_handlers(tuple(self.registry))
+        self._backend.set_handlers(tuple(name for name in self.registry if name in INPUT_TYPES))
         self._backend.listen()
 
     class Key:
