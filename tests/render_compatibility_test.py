@@ -9,11 +9,13 @@ new backend is stable, its durable assertions can be folded into the normal
 screen, object, and input suites.
 """
 
+import gc
 import os
 import unittest
 
 from pydraw import (
     Color,
+    CompoundObject,
     CustomPolygon,
     Image,
     Line,
@@ -406,6 +408,33 @@ class RenderCompatibilityTest(unittest.TestCase):
         self.screen.update()
 
         self.assertEqual(received, [('down', 'a'), ('up', 'a')])
+
+    def test_temporary_compound_tags_are_removed_on_the_next_frame(self):
+        left = Rectangle(self.screen, 10, 10, 20, 20)
+        right = Rectangle(self.screen, 50, 10, 20, 20)
+        permanent = CompoundObject(left, right)
+        self.screen.update()
+        permanent.move(1, 0)
+        self.screen.update()
+        canvas = self._widget_canvas()
+        items = [self._item_for(obj) for obj in (left, right)]
+        original_tags = [canvas.gettags(item) for item in items]
+        self.assertTrue(original_tags[0])
+
+        for _ in range(10):
+            CompoundObject(left, right).move(1, 2)
+            self.screen.update()
+        gc.collect()
+        self.screen.update()
+        self.assertEqual([canvas.gettags(item) for item in items], original_tags)
+
+        permanent.move(3, 4)
+        self.screen.update()
+        for obj in (left, right):
+            self.assertCoordinatesAlmostEqual(
+                self._item_widget_coordinates(self._item_for(obj)),
+                self._flatten(obj.vertices()),
+            )
 
     def test_update_processes_pending_tk_callbacks(self):
         callbacks = []

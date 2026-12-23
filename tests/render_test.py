@@ -1,7 +1,6 @@
 import unittest
 from unittest import mock
 from itertools import count
-from weakref import WeakKeyDictionary
 
 from pydraw.backends.recording import RecordingBackend
 from pydraw.backends.tk import TkBackend
@@ -205,7 +204,8 @@ class TkGroupTranslationTest(unittest.TestCase):
         backend = object.__new__(TkBackend)
         backend.canvas = mock.Mock()
         backend.items = {1: 11, 2: 22}
-        backend._group_tags = WeakKeyDictionary()
+        backend._group_tags = {}
+        backend._expired_groups = []
         backend._next_group_tag = count()
         owner = Group()
 

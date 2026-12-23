@@ -2673,7 +2673,7 @@ __all__ = [
 import math
 import time
 from itertools import count
-from weakref import WeakKeyDictionary
+from weakref import ref
 
 # from pydraw.runtime import BackendTerminated, Runtime, ScreenBackend
 # from pydraw.events import InputEvent
@@ -2701,7 +2701,8 @@ class TkBackend(ScreenBackend):
         self.width = config.width
         self.height = config.height
         self.items = {}
-        self._group_tags = WeakKeyDictionary()
+        self._group_tags = {}
+        self._expired_groups = []
         self._next_group_tag = count()
         self.fonts = {}
         self.image_refs = {}
@@ -2799,6 +2800,12 @@ class TkBackend(ScreenBackend):
             raise BackendTerminated() from error
 
     def _present(self, frame):
+        # A group can be collected on any thread. Only touch Tk here, even
+        # when the next frame has no drawing changes of its own.
+        while self._expired_groups:
+            tag, _ = self._group_tags.pop(self._expired_groups.pop())
+            self.canvas.dtag(tag, tag)
+
         if frame is None:
             return None
 
@@ -2846,10 +2853,10 @@ class TkBackend(ScreenBackend):
             self.canvas.move(next(iter(items.values())), dx, dy)
             return
 
-        state = self._group_tags.get(owner)
+        key = ref(owner, self._expired_groups.append)
+        state = self._group_tags.get(key)
         if state is None:
             state = ('pydraw_compound_{}'.format(next(self._next_group_tag)), {})
-            self._group_tags[owner] = state
         tag, previous = state
         for render_id, item in previous.items():
             if items.get(render_id) != item:
@@ -2857,7 +2864,7 @@ class TkBackend(ScreenBackend):
         for render_id, item in items.items():
             if previous.get(render_id) != item:
                 self.canvas.addtag_withtag(tag, item)
-        self._group_tags[owner] = (tag, items)
+        self._group_tags[key] = (tag, items)
         self.canvas.move(tag, dx, dy)
 
     def _present_polyline(self, node):
