@@ -49,6 +49,26 @@ class LineTest(unittest.TestCase):
         line = Line(self.screen, 100, 100, 200, 150)
         self.assertEqual(line.location(), (Location(100, 100), Location(200, 150)))
 
+    def test_center_returns_independent_midpoint(self):
+        line = Line(self.screen, (8, -5), (-3, 2))
+        center = line.center()
+        self.assertIsInstance(center, Location)
+        self.assertEqual(center, Location(2.5, -1.5))
+        center.move(10, 10)
+        self.assertEqual(line.center(), Location(2.5, -1.5))
+        line.pos2(line.pos1())
+        self.assertEqual(line.center(), line.pos1())
+
+    def test_center_tracks_endpoint_changes_and_rotation(self):
+        line = Line(self.screen, 0, 0, 10, 0)
+        line.move(2, 0, point=2)
+        self.assertEqual(line.center(), Location(6, 0))
+        line.rotate(90)
+        self.assertAlmostEqual(line.center().x(), 0)
+        self.assertAlmostEqual(line.center().y(), 6)
+        line.moveto(2, 4, 8, 10)
+        self.assertEqual(line.center(), Location(5, 7))
+
     def test_length(self):
         line = Line(self.screen, 0, 0, 3, 4)
         self.assertAlmostEqual(line.length(), 5.0)
@@ -118,6 +138,9 @@ class LineTest(unittest.TestCase):
         # Two or three bare numbers is not a valid Line (needs four).
         self.assertRaises(InvalidArgumentError, Line, self.screen, 0, 0)
         self.assertRaises(InvalidArgumentError, Line, self.screen, 0, 0, 10)
+        self.assertRaises(InvalidArgumentError, Line, self.screen, (1,), (3, 4))
+        self.assertRaises(InvalidArgumentError, Line, self.screen, (1, 2, 3), (3, 4))
+        self.assertEqual(self.screen.objects(), ())
 
     def test_constructor_kwargs(self):
         line = Line(self.screen, 0, 0, 10, 0, color=Color('red'), thickness=3,
@@ -207,6 +230,18 @@ class LineTest(unittest.TestCase):
             line.moveto((20, 20), (30, 30), endpoint=1)
 
         self.assertEqual(line.location(), before)
+
+    def test_invalid_coordinates_leave_both_endpoints_unchanged(self):
+        line = Line(self.screen, 1, 2, 3, 4)
+        for change in (
+                lambda: line.moveto(x1=15, y2='bad'),
+                lambda: line.moveto((15, 16), (1,)),
+                lambda: line.move((2, 'bad')),
+                lambda: line.pos1((1, 2, 3)),
+                lambda: line.pos2((1,))):
+            with self.assertRaises(InvalidArgumentError):
+                change()
+            self.assertEqual(line.location(), (Location(1, 2), Location(3, 4)))
 
     def test_lookat(self):
         # Line points along +x; look at a point directly above pos1.

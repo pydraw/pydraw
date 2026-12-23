@@ -3534,23 +3534,22 @@ class Line(Object):
 
     def __init__(self, screen: Screen, *args, color: Color = Color('black'), thickness: int = 1, dashes=None,
                  visible: bool = True):
-        super().__init__(screen)
-        self._screen = screen
-
         if len(args) >= 4 and all(type(arg) is float or type(arg) is int for arg in args[0:4]):
             self._pos1 = Location(args[0], args[1])
             self._pos2 = Location(args[2], args[3])
             excess = args[4:]
         elif len(args) >= 2 and all(type(arg) is tuple or type(arg) is Location for arg in args[0:2]):
-            self._pos1 = Location(args[0][0], args[0][1])
-            self._pos2 = Location(args[1][0], args[1][1])
+            self._pos1 = Location(args[0])
+            self._pos2 = Location(args[1])
             excess = args[2:]
         else:
             raise InvalidArgumentError(
                 'Line(): expected two tuples/Locations or four numbers (x1, y1, x2, y2).'
             )
 
-        if len(excess) > 0:  # noqa
+        if len(excess) > 4:
+            raise InvalidArgumentError('Line(): too many positional arguments.')
+        if len(excess) > 0:
             count = 0
             for arg in excess:
                 if count == 0:
@@ -3577,6 +3576,8 @@ class Line(Object):
         if dashes is not None and type(dashes) is not tuple:
             self._dashes = (dashes, dashes)
 
+        # Register only after both endpoints and all style arguments validate.
+        super().__init__(screen)
         self._update_angle()
         self._render_id = self._screen._register_render_source(self._render_node)
         self._ref = self._render_id
@@ -3624,7 +3625,7 @@ class Line(Object):
 
         if len(args) != 0:
             if len(args) == 1 and (type(args[0]) is Location or type(args[0]) is tuple):
-                self._pos1 = Location(args[0][0], args[0][1])
+                self._pos1 = Location(args[0])
             elif len(args) == 2 and all(type(arg) is float or type(arg) is int for arg in args):
                 self._pos1 = Location(args[0], args[1])
             else:
@@ -3653,7 +3654,7 @@ class Line(Object):
 
         if len(args) != 0:
             if len(args) == 1 and (type(args[0]) is Location or type(args[0]) is tuple):
-                self._pos2 = Location(args[0][0], args[0][1])
+                self._pos2 = Location(args[0])
             elif len(args) == 2 and all(type(arg) is float or type(arg) is int for arg in args):
                 self._pos2 = Location(args[0], args[1])
             else:
@@ -3688,19 +3689,16 @@ class Line(Object):
         :return: None
         """
 
-        diff = (0, 0)
-
-        # Basically we don't have an empty tuple at the start.
-        if len(args) > 0 and (type(args[0]) is float or type(args[0]) is int or type(args[0]) is Location or
-                              type(args[0]) is tuple and not len(args[0]) == 0):
-            if len(args) == 1 and (type(args[0]) is tuple or type(args[0]) is Location):
-                diff = (args[0][0], args[0][1])
-            elif len(args) == 2 and all(type(arg) is float or type(arg) is int for arg in args):
-                diff = (args[0], args[1])
-            else:
-                raise InvalidArgumentError(
-                    'Line#move(): expected a tuple/Location or two numbers (dx, dy).'
-                )
+        if not args:
+            diff = (0, 0)
+        elif len(args) == 1 and type(args[0]) in (tuple, Location):
+            diff = Location(args[0])
+        elif len(args) == 2 and all(type(arg) in (int, float) for arg in args):
+            diff = args
+        else:
+            raise InvalidArgumentError(
+                'Line#move(): expected a tuple/Location or two numbers (dx, dy).'
+            )
 
         verify_keywords(kwargs, ('dx', 'dy', 'point'), 'Line#move()', case_sensitive=False)
         point = 0
@@ -3735,76 +3733,50 @@ class Line(Object):
         self._invalidate_render()
 
     @_overload
-    def moveto(self, x: float, y: float) -> None: ...
+    def moveto(self, __pos1: Union[Location, Tuple[float, float]],
+               __pos2: Union[Location, Tuple[float, float]]) -> None: ...
 
     @_overload
-    def moveto(self, location: Location) -> None: ...
+    def moveto(self, __x1: float, __y1: float, __x2: float, __y2: float) -> None: ...
 
     @_overload
-    def moveto(self, xy: Tuple[float, float]) -> None: ...
-
-    @_overload
-    def moveto(self, *, x: float = ..., y: float = ...) -> None: ...
+    def moveto(self, *, pos1: Union[Location, Tuple[float, float]] = ...,
+               pos2: Union[Location, Tuple[float, float]] = ...,
+               x1: float = ..., y1: float = ..., x2: float = ..., y2: float = ...) -> None: ...
 
     def moveto(self, *args, **kwargs) -> None:
-        """
-        Move both of the endpoints to new locations.
+        """Set endpoints using two points, four coordinates, or named components."""
+        verify_keywords(kwargs, ('pos1', 'pos2', 'x1', 'y1', 'x2', 'y2'),
+                        'Line#moveto()', case_sensitive=False)
+        # Validate the entire change before modifying either endpoint.
+        if len(args) == 2 and all(type(arg) in (tuple, Location) for arg in args):
+            first, second = Location(args[0]), Location(args[1])
+        elif len(args) == 4 and all(type(arg) in (int, float) for arg in args):
+            first, second = Location(*args[:2]), Location(*args[2:])
+        elif not args and kwargs:
+            first, second = self._pos1.clone(), self._pos2.clone()
+        else:
+            raise TypeError('Line#moveto(): expected two points or four coordinates.')
 
-        :param args: Either two locations, tuples, or four numbers (x1, y1, x2, y2).
-        :return: None
-        """
+        for key, value in kwargs.items():
+            key = key.lower()
+            if key == 'pos1':
+                first = Location(value)
+            elif key == 'pos2':
+                second = Location(value)
+            elif type(value) not in (int, float):
+                raise InvalidArgumentError(f'Line#moveto(): {key} must be a number.')
+            elif key == 'x1':
+                first.x(value)
+            elif key == 'y1':
+                first.y(value)
+            elif key == 'x2':
+                second.x(value)
+            elif key == 'y2':
+                second.y(value)
 
-        verify_keywords(
-            kwargs,
-            ('pos1', 'pos2', 'x1', 'y1', 'x2', 'y2'),
-            'Line#moveto()',
-            case_sensitive=False
-        )
-        if len(args) == 2 and all(type(arg) is tuple or type(arg) is Location for arg in args):
-            self._pos1.moveto(args[0][0], args[0][1])
-            self._pos2.moveto(args[1][0], args[1][1])
-        elif len(args) == 4 and all(type(arg) is int or type(arg) is float for arg in args):
-            self._pos1.moveto(args[0], args[1])
-            self._pos2.moveto(args[2], args[3])
-        elif len(kwargs) == 0:
-            raise TypeError('Incorrect Argumentation: Requires either two locations, tuples, or four numbers (x1, y1, '
-                            'x2, y2)')
-
-        if len(kwargs.keys()) > 0:
-            for key, value in kwargs.items():
-                key = key.lower()
-                if key == 'pos1':
-                    if type(value) is not tuple and type(value) is not Location:
-                        raise InvalidArgumentError(
-                            'Line#moveto(): pos1 must be a tuple or Location.'
-                        )
-                    pos1 = value
-                    verify(pos1[0], (float, int), pos1[1], (float, int))
-                    self._pos1 = Location(pos1[0], pos1[1])
-                elif key == 'pos2':
-                    if type(value) is not tuple and type(value) is not Location:
-                        raise InvalidArgumentError(
-                            'Line#moveto(): pos2 must be a tuple or Location.'
-                        )
-                    pos2 = value
-                    verify(pos2[0], (float, int), pos2[1], (float, int))
-                    self._pos2 = Location(pos2[0], pos2[1])
-                elif type(value) is not float and type(value) is not int:
-                    raise InvalidArgumentError(
-                        f'Line#moveto(): {key} must be a number.'
-                    )
-                elif key == 'x1':
-                    self._pos1.x(value)
-                elif key == 'y1':
-                    self._pos1.y(value)
-                elif key == 'x2':
-                    self._pos2.x(value)
-                elif key == 'y2':
-                    self._pos2.y(value)
-        elif len(args) == 0:
-            raise TypeError('Incorrect Argumentation: Requires either two locations, tuples, or four numbers (x1, y1, '
-                            'x2, y2)')
-
+        self._pos1.moveto(first)
+        self._pos2.moveto(second)
         self._update_angle()
         self._invalidate_render()
 
@@ -3831,7 +3803,7 @@ class Line(Object):
         point = 2
 
         if len(args) >= 1 and (type(args[0]) is tuple or type(args[0]) is Location):
-            location = Location(args[0][0], args[0][1])
+            location = Location(args[0])
 
             if len(args) > 1 and type(args[1]) is int:
                 point = args[1]
@@ -3939,6 +3911,13 @@ class Line(Object):
         """
 
         return self._pos1, self._pos2
+
+    def center(self) -> Location:
+        """Return a new Location at the midpoint of the two endpoints."""
+        return Location(
+            (self._pos1.x() + self._pos2.x()) / 2,
+            (self._pos1.y() + self._pos2.y()) / 2,
+        )
 
     def length(self) -> float:
         """
