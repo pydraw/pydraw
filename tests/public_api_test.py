@@ -1,9 +1,33 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
 import unittest
 
 import pydraw
 
 
 class PublicApiTest(unittest.TestCase):
+
+    def test_standalone_wildcard_matches_package(self):
+        standalone = Path(__file__).resolve().parents[1] / 'compiled'
+        # Keep the checkout and any installed pydraw package out of the import.
+        probe = """
+import sys
+sys.path.insert(0, sys.argv[1])
+namespace = {}
+exec('from pydraw import *', namespace)
+import json
+del namespace['__builtins__']
+print(json.dumps([sorted(namespace), namespace.get('__version__')]))
+"""
+        result = subprocess.check_output(
+            [sys.executable, '-I', '-S', '-c', probe, str(standalone)], text=True,
+        )
+        names, version = json.loads(result)
+        self.assertEqual(names, sorted(pydraw.__all__))
+        header = (standalone / 'pydraw.py').read_text(encoding='utf-8').splitlines()[1]
+        self.assertEqual(header, f'pyDraw v{version}')
 
     def test_root_wildcard_exports_only_the_supported_public_api(self):
         namespace = {}

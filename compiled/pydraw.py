@@ -9073,3 +9073,33 @@ class CompoundObject(Object):
             Location(min(bound[0] for bound in bounds), min(bound[1] for bound in bounds)),
             Location(max(bound[2] for bound in bounds), max(bound[3] for bound in bounds)),
         )
+
+__version__ = '3.0a1'
+__all__ = [
+    '__version__',
+    'Color',
+    'CompoundObject',
+    'CustomPolygon',
+    'CustomRenderable',
+    'Image',
+    'InvalidArgumentError',
+    'Line',
+    'Location',
+    'Object',
+    'Oval',
+    'Pen',
+    'Polygon',
+    'PydrawError',
+    'Rectangle',
+    'Renderable',
+    'RoundedRectangle',
+    'Scene',
+    'Screen',
+    'Text',
+    'Triangle',
+    'UnsupportedError',
+    'overload',
+    'verify',
+    'verify_keywords',
+    'verify_type',
+]
