@@ -211,12 +211,15 @@ class CompoundObject(Object):
 
         for obj in self._objects.values():
             if self._rotation_batchable(obj):
-                center_x = obj._location._x + obj._width / 2
-                center_y = obj._location._y + obj._height / 2
+                if isinstance(obj, CustomPolygon):
+                    center_x, center_y = obj._rotation_center()
+                else:
+                    center_x = obj._location._x + obj._width / 2
+                    center_y = obj._location._y + obj._height / 2
                 dx = center_x - pivot_x
                 dy = center_y - pivot_y
-                obj._location._x = dx * cosine - dy * sine + pivot_x - obj._width / 2
-                obj._location._y = dx * sine + dy * cosine + pivot_y - obj._height / 2
+                obj._location._x += dx * cosine - dy * sine - dx
+                obj._location._y += dx * sine + dy * cosine - dy
                 obj.rotate(angle_diff)
                 obj._sync_pen()
                 continue
@@ -267,7 +270,8 @@ class CompoundObject(Object):
         Calculate the center point of the CompoundObject.
 
         With the default ``centroid=True``, this is the arithmetic mean of the
-        child centers. With ``centroid=False``, it is the midpoint of the
+        child rotation centers (the vertex mean for a CustomPolygon).
+        With ``centroid=False``, it is the midpoint of the
         compound's axis-aligned bounding box.
         :param centroid: whether to average child centers instead of using the
             bounding-box midpoint
@@ -277,7 +281,8 @@ class CompoundObject(Object):
         if not centroid:
             return Location((self._location.x() + self._end.x()) / 2, (self._location.y() + self._end.y()) / 2)
 
-        centers = [obj.center() for obj in self._objects.values()]
+        centers = [obj._rotation_center() if isinstance(obj, CustomPolygon) else obj.center()
+                   for obj in self._objects.values()]
         center_x = sum(center.x() for center in centers) / len(centers)
         center_y = sum(center.y() for center in centers) / len(centers)
 

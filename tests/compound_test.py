@@ -301,6 +301,39 @@ class CompoundObjectTest(unittest.TestCase):
         comp.rotation(45)
         self.assertAlmostEqual(comp.rotation(), 45)
 
+    def test_polygon_vertices_follow_the_group_pivot(self):
+        regular = Polygon(self.screen, 5, 12, 22, 40, 35)
+        custom = CustomPolygon(self.screen, [(12, 22), (52, 22), (12, 57)])
+        custom.transform((80, 25, 17))
+        group = CompoundObject(regular, custom)
+        group.move(3, 4)
+        points = [[tuple(v) for v in obj.vertices()] for obj in group.objects()]
+        group.rotate(90, pivot=Location(10, 20))
+        self.screen.update()
+        for obj, vertices in zip(group.objects(), points):
+            rendered = self.screen._backend.nodes[obj._render_id].points
+            for (x, y), (u, v) in zip(vertices, rendered):
+                self.assertAlmostEqual(u, 10 - (y - 20))
+                self.assertAlmostEqual(v, 20 + (x - 10))
+
+    def test_asymmetric_polygon_and_rectangle_rotate_back_about_stable_center(self):
+        poly = CustomPolygon(self.screen, [(0, 0), (60, 0), (0, 30)])
+        box = Rectangle(self.screen, 100, 20, 40, 20)
+        group = CompoundObject(poly, box)
+        pivot = group.center()
+        group.rotate(47)
+        self._assert_at(group.center(), pivot.x(), pivot.y())
+        group.rotate(-47)
+        self._assert_at(poly, 0, 0)
+        self._assert_at(box, 100, 20)
+
+    def test_polygon_resize_and_rotation_match_construction(self):
+        shape = Polygon(self.screen, 5, 10, 12, 20, 30)
+        shape.transform((100, 70, 35))
+        expected = Polygon(self.screen, 5, 10, 12, 100, 70, rotation=35)
+        for a, b in zip(shape.vertices(), expected.vertices()):
+            self._assert_at(a, b.x(), b.y())
+
 
 if __name__ == '__main__':
     unittest.main()

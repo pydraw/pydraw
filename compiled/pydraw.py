@@ -6132,10 +6132,10 @@ class CustomPolygon(CustomRenderable):
         self._base_height = self._height = ymax - ymin
 
         self._base_location = self._location.clone()
-        self._base_center = Location(
-            sum(vertex.x() for vertex in self._vertices) / len(self._vertices),
-            sum(vertex.y() for vertex in self._vertices) / len(self._vertices),
-        )
+        mean_x = sum(v.x() for v in real_vertices) / len(real_vertices)
+        mean_y = sum(v.y() for v in real_vertices) / len(real_vertices)
+        self._pivot_x = (mean_x - xmin) / self._base_width if self._base_width else 0
+        self._pivot_y = (mean_y - ymin) / self._base_height if self._base_height else 0
 
         self._register_render()
 
@@ -6349,6 +6349,11 @@ class CustomPolygon(CustomRenderable):
 
         return poly
 
+    def _rotation_center(self):
+        """The scaled vertex mean is the pivot used to rebuild this polygon."""
+        return Location._raw(self._location._x + self._pivot_x * self._width,
+                             self._location._y + self._pivot_y * self._height)
+
     def _update_coords(self):
         """Rebuild the live geometry from the immutable base vertices and transform."""
         self._check()
@@ -6362,12 +6367,7 @@ class CustomPolygon(CustomRenderable):
             self._height / self._base_height if self._base_height != 0 else 0,
         )
 
-        centroid_x = self._location.x() + (
-            self._base_center.x() - self._base_location.x()
-        ) * scale_factor[0]
-        centroid_y = self._location.y() + (
-            self._base_center.y() - self._base_location.y()
-        ) * scale_factor[1]
+        centroid_x, centroid_y = self._rotation_center()
 
         theta = math.radians(self._angle)
         cosine = math.cos(theta)
@@ -6708,43 +6708,25 @@ class Polygon(Renderable):
 
             super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
+    def _polygon_vertices(self):
+        # Preserve the original apothem-based sizing on every transform.
+        half_angle = math.pi / self._num_sides
+        true_height = _NORMALIZED_SHAPE_SIZE * half_angle / math.tan(half_angle)
+        scale_x = self._width / _NORMALIZED_SHAPE_SIZE
+        scale_y = self._height / true_height
+        cx = self.x() + self._width / 2
+        cy = self.y() + self._height / 2 + (_NORMALIZED_SHAPE_SIZE - true_height)
+        vertices = [Location._raw(cx + x * scale_x, cy - y * scale_y)
+                    for x, y in self._shape]
+        return self._rotate(vertices, self._angle) if self._angle % 360 else vertices
+
     def _setup(self):
-        if not hasattr(self, '_shape'):
-            raise AttributeError('An error occured while initializing a Renderable: '
-                                 'Is _shape set? (Advanced Users Only)')
-
-        shape = self._shape  # List of normal vertices.
-
-        a = math.pi * 2 / self._num_sides * (_NORMALIZED_SHAPE_SIZE / 2)
-        n = self._num_sides
-
-        # Degree converted to radians
-        apothem = a / (2 * math.tan((180 / n) *
-                                    math.pi / 180))
-
-        true_width = _NORMALIZED_SHAPE_SIZE
-        true_height = apothem * 2
-
-        width = self._width
-        height = self._height
-
-        scale_factor = (width / true_width, height / true_height)
-
-        cx = 0
-        cy = 0
-
-        vertices = [Location(vertex[0], vertex[1]) for vertex in shape]
-
-        for vertex in vertices:
-            vertex.moveto(scale_factor[0] * (vertex.x() - cx) + cx, -scale_factor[1] * (vertex.y() - cy) + cy)
-
-            vertex.move(self.x() + width / 2, self.y() + height / 2)
-            vertex.move(dy=_NORMALIZED_SHAPE_SIZE - true_height)
-
-        self._vertices = vertices
-
-        self._vertices = self._rotate(self._vertices, self._angle)
+        self._vertices = self._polygon_vertices()
         self._register_render()
+
+    def _update_coords(self):
+        self._vertices = self._polygon_vertices()
+        self._invalidate_render()
 
     def clone(self) -> 'Polygon':
         """
@@ -6753,42 +6735,6 @@ class Polygon(Renderable):
         :return a Polygon
         """
         return Polygon(self._screen, self._num_sides, self.x(), self.y(), self.width(), self.height(), self.color(), self.border(), self.fill(), self.rotation(), self.visible())
-
-    # noinspection PyProtectedMember
-    def update(self):
-        self._check()
-        shape = self._shape  # List of normal vertices.
-
-        a = math.pi * 2 / self._num_sides * (_NORMALIZED_SHAPE_SIZE / 2)
-        n = self._num_sides
-
-        # Degree converted to radians
-        apothem = a / (2 * math.tan((180 / n) *
-                                    math.pi / 180))
-
-        true_width = _NORMALIZED_SHAPE_SIZE
-        true_height = apothem * 2
-
-        width = self._width
-        height = self._height
-
-        scale_factor = (width / true_width, height / true_height)
-
-        cx = 0
-        cy = 0
-
-        vertices = [Location(vertex[0], vertex[1]) for vertex in shape]
-
-        for vertex in vertices:
-            vertex.moveto(scale_factor[0] * (vertex.x() - cx) + cx, -scale_factor[1] * (vertex.y() - cy) + cy)
-
-            vertex.move(self.x() + width / 2, self.y() + height / 2)
-            vertex.move(dy=_NORMALIZED_SHAPE_SIZE - true_height)
-
-        self._vertices = vertices
-
-        self._vertices = self._rotate(self._vertices, self._angle)
-        self._invalidate_render()
 
 
 class Image(Renderable):
@@ -8717,12 +8663,15 @@ class CompoundObject(Object):
 
         for obj in self._objects.values():
             if self._rotation_batchable(obj):
-                center_x = obj._location._x + obj._width / 2
-                center_y = obj._location._y + obj._height / 2
+                if isinstance(obj, CustomPolygon):
+                    center_x, center_y = obj._rotation_center()
+                else:
+                    center_x = obj._location._x + obj._width / 2
+                    center_y = obj._location._y + obj._height / 2
                 dx = center_x - pivot_x
                 dy = center_y - pivot_y
-                obj._location._x = dx * cosine - dy * sine + pivot_x - obj._width / 2
-                obj._location._y = dx * sine + dy * cosine + pivot_y - obj._height / 2
+                obj._location._x += dx * cosine - dy * sine - dx
+                obj._location._y += dx * sine + dy * cosine - dy
                 obj.rotate(angle_diff)
                 obj._sync_pen()
                 continue
@@ -8773,7 +8722,8 @@ class CompoundObject(Object):
         Calculate the center point of the CompoundObject.
 
         With the default ``centroid=True``, this is the arithmetic mean of the
-        child centers. With ``centroid=False``, it is the midpoint of the
+        child rotation centers (the vertex mean for a CustomPolygon).
+        With ``centroid=False``, it is the midpoint of the
         compound's axis-aligned bounding box.
         :param centroid: whether to average child centers instead of using the
             bounding-box midpoint
@@ -8783,7 +8733,8 @@ class CompoundObject(Object):
         if not centroid:
             return Location((self._location.x() + self._end.x()) / 2, (self._location.y() + self._end.y()) / 2)
 
-        centers = [obj.center() for obj in self._objects.values()]
+        centers = [obj._rotation_center() if isinstance(obj, CustomPolygon) else obj.center()
+                   for obj in self._objects.values()]
         center_x = sum(center.x() for center in centers) / len(centers)
         center_y = sum(center.y() for center in centers) / len(centers)
 
