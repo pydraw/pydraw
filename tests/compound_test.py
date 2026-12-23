@@ -35,6 +35,66 @@ class CompoundObjectTest(unittest.TestCase):
         b = Rectangle(self.screen, 100, 0, 20, 20)
         return a, b, CompoundObject(a, b)
 
+    def test_child_edits_refresh_bounds_before_absolute_moves(self):
+        a, b, group = self._pair()
+        a.move(-100, 20)
+        self.assertEqual(group.location(), Location(-100, 0))
+        self.assertEqual(group.center(False), Location(10, 20))
+        b.width(40)
+        self.assertEqual(group.width(), 240)
+        a.moveto(-200, -80)
+        group.moveto(5, 10)
+        self.assertEqual(a.location(), Location(5, 10))
+        self.assertEqual(b.location(), Location(305, 90))
+        self.assertEqual(group.height(), 100)
+
+    def test_nested_bounds_follow_line_endpoint_edits(self):
+        line = Line(self.screen, 0, 10, 50, 60)
+        child = CompoundObject(line)
+        parent = CompoundObject(child)
+        line.pos1(-50, -10)
+        self.assertEqual((parent.x(), parent.y()), (-50, -10))
+        line.pos2(80, 100)
+        parent.move(2, 3)
+        self.assertEqual(parent.center(False), Location(17, 48))
+        self.assertEqual(child.width(), 130)
+
+    def test_cached_moves_and_rotation_refresh_other_groups_sharing_a_leaf(self):
+        a, b, group = self._pair()
+        other = CompoundObject(a)
+        outer = CompoundObject(other)
+        group.move(40, -20)
+        self.assertEqual(outer.location(), Location(40, -20))
+        group.rotate(90, Location(0, 0))
+        self.assertAlmostEqual(other.x(), 0)
+        self.assertAlmostEqual(outer.y(), 40)
+
+    def test_bounds_refresh_once_for_many_edits_and_stay_cached_during_moves(self):
+        a, b, group = self._pair()
+        with mock.patch.object(group, '_calculate_bounds', wraps=group._calculate_bounds) as calculate:
+            a.move(-10, -20)
+            b.height(40)
+            b.move(30, 0)
+            calculate.assert_not_called()
+            self.assertEqual(group.width(), 160)
+            self.assertEqual(group.height(), 60)
+            group.move(10, 10)
+            group.move(5, 5)
+            self.assertEqual(group.location(), Location(5, -5))
+            calculate.assert_called_once_with()
+
+    def test_child_stays_linked_until_its_last_alias_is_removed(self):
+        a, b, group = self._pair()
+        group.add(a, name='alias')
+        group.remove(a)
+        a.move(-10, 0)
+        self.assertEqual(group.x(), -10)
+        group.add(b, name='alias')
+        with mock.patch.object(group, '_calculate_bounds', wraps=group._calculate_bounds) as calculate:
+            a.move(-10, 0)
+            self.assertEqual(group.x(), 100)
+            calculate.assert_not_called()
+
     def test_construct_mixed_objects(self):
         poly = Polygon(self.screen, 5, 150, 50, 50, 50, Color('red'))
         tri = Triangle(self.screen, 50, 50, 50, 50)

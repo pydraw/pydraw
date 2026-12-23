@@ -4673,6 +4673,12 @@ class Object:
     """
 
     _PEN_SUPPORTED = True
+    _parents = None  # Allocated only when this object joins a compound.
+
+    def _invalidate_compounds(self):
+        if self._parents:
+            for parent in self._parents:
+                parent._invalidate_bounds()
 
     def __init__(self, screen: Screen, x: float = 0, y: float = 0, location: Location = None):
         verify(screen, Screen, x, (float, int), y, (float, int), location, Location)
@@ -4910,6 +4916,7 @@ class Renderable(Object):
         self._screen._register_render_source(self._render_node, self._render_id)
 
     def _invalidate_render(self):
+        self._invalidate_compounds()
         self._screen._invalidate_render(self._render_id)
 
     def __init__(self, screen: Screen, x: float = 0, y: float = 0, width: float = 10, height: float = 10,
@@ -7793,6 +7800,7 @@ class Line(Object):
         )
 
     def _invalidate_render(self):
+        self._invalidate_compounds()
         self._screen._invalidate_render(self._render_id)
 
     def _restore_render(self):
@@ -8413,11 +8421,30 @@ class CompoundObject(Object):
 
         self._location, self._end = self._calculate_bounds()
 
+        self._bounds_dirty = False
         self._angle = 0
         self._parents = WeakSet()
         for child in self._objects.values():
-            if isinstance(child, CompoundObject):
-                child._parents.add(self)
+            self._attach(child)
+
+    def _attach(self, child):
+        if child._parents is None:
+            child._parents = WeakSet()
+        child._parents.add(self)
+
+    def _invalidate_bounds(self):
+        if not self._bounds_dirty:
+            self._bounds_dirty = True
+            self._invalidate_compounds()
+
+    def _ensure_bounds(self):
+        if self._bounds_dirty:
+            self.update()
+
+    def location(self) -> Location:
+        """Return the top-left corner of the group's bounding box."""
+        self._ensure_bounds()
+        return self._location
 
     def x(self, x: float = None) -> float:
         """
@@ -8427,6 +8454,7 @@ class CompoundObject(Object):
         :return: a float
         """
 
+        self._ensure_bounds()
         if x is not None:
             dx = x - self._location.x()
             self.move(dx=dx)
@@ -8441,6 +8469,7 @@ class CompoundObject(Object):
         :return: a float
         """
 
+        self._ensure_bounds()
         if y is not None:
             dy = y - self._location.y()
             self.move(dy=dy)
@@ -8476,6 +8505,7 @@ class CompoundObject(Object):
         if dx == 0 and dy == 0:
             return
 
+        self._ensure_bounds()
         leaves, compounds = self._transform_members()
         if all(self._batchable(obj) and obj._screen._backend.supports_group_translation()
                for obj in leaves):
@@ -8491,7 +8521,6 @@ class CompoundObject(Object):
 
         for group in compounds:
             group._shift_bounds(dx, dy)
-        self._refresh_parents()
 
     @_overload
     def moveto(self, x: float, y: float) -> None: ...
@@ -8512,6 +8541,7 @@ class CompoundObject(Object):
         :return: None
         """
 
+        self._ensure_bounds()
         current_x = self._location._x
         current_y = self._location._y
 
@@ -8542,6 +8572,7 @@ class CompoundObject(Object):
         if width is not None:
             raise UnsupportedError('CompoundObject#width(): setting width is unsupported.')
 
+        self._ensure_bounds()
         return self._end.x() - self._location.x()
 
     def height(self, height: float = None) -> float:
@@ -8557,6 +8588,7 @@ class CompoundObject(Object):
         if height is not None:
             raise UnsupportedError('CompoundObject#height(): setting height is unsupported.')
 
+        self._ensure_bounds()
         return self._end.y() - self._location.y()
 
     def rotate(self, angle_diff: float, pivot: Location = None) -> None:
@@ -8622,7 +8654,6 @@ class CompoundObject(Object):
         for group in compounds:
             group._angle += angle_diff
             group.update()
-        self._refresh_parents()
 
     def rotation(self, angle: float = None) -> float:
         """
@@ -8650,6 +8681,7 @@ class CompoundObject(Object):
         :return: Location of the center
         """
 
+        self._ensure_bounds()
         if not centroid or not self._has_geometry:
             return Location((self._location.x() + self._end.x()) / 2, (self._location.y() + self._end.y()) / 2)
 
@@ -8735,11 +8767,10 @@ class CompoundObject(Object):
         if name is None:
             name = str(obj)
 
-        if isinstance(obj, CompoundObject):
-            if self._has_ancestor(obj):
-                raise InvalidArgumentError('CompoundObject#add(): groups cannot contain themselves.')
-            obj._parents.add(self)
+        if isinstance(obj, CompoundObject) and self._has_ancestor(obj):
+            raise InvalidArgumentError('CompoundObject#add(): groups cannot contain themselves.')
 
+        self._attach(obj)
         previous = self._objects.get(name)
         self._objects[name] = obj
         self._membership_changed(previous)
@@ -8751,6 +8782,7 @@ class CompoundObject(Object):
         """
         if name is None:
             name = next((key for key, child in self._objects.items() if child is obj), None)
+        self._ensure_bounds()
         removed = self._objects.pop(name, None)
         if removed is not None:
             self._membership_changed(removed)
@@ -8760,16 +8792,9 @@ class CompoundObject(Object):
         return self is group or any(parent._has_ancestor(group) for parent in self._parents)
 
     def _membership_changed(self, previous=None):
-        if isinstance(previous, CompoundObject) and previous not in self._objects.values():
+        if previous is not None and all(obj is not previous for obj in self._objects.values()):
             previous._parents.discard(self)
         self.update()
-        self._refresh_parents()
-
-    def _refresh_parents(self):
-        if self._parents:
-            for parent in self._parents:
-                parent.update()
-                parent._refresh_parents()
 
     def object(self, name) -> Object:
         """
@@ -8811,9 +8836,10 @@ class CompoundObject(Object):
             obj.color(color)
 
     def update(self):
-        """Updates values of the compound object."""
-
+        """Recalculate the bounding box. Child edits refresh bounds automatically on the next read."""
         self._location, self._end = self._calculate_bounds()
+        self._bounds_dirty = False
+        self._invalidate_compounds()
 
     def _leaf_objects(self):
         for obj in self._objects.values():
@@ -8855,6 +8881,10 @@ class CompoundObject(Object):
                 vertex._x += dx
                 vertex._y += dy
         obj._sync_pen()
+        # The moving group shifts its own bounds in bulk. Other groups
+        # sharing this child may have moved only part of their geometry.
+        if len(obj._parents) > 1:
+            obj._invalidate_compounds()
 
     def _transform_members(self):
         """Transform shared objects once and refresh nested bounds from the inside out."""
@@ -8877,14 +8907,18 @@ class CompoundObject(Object):
         self._location._y += dy
         self._end._x += dx
         self._end._y += dy
+        self._bounds_dirty = False
+        self._invalidate_compounds()
 
     def _calculate_bounds(self) -> Tuple[Location, Location]:
         """Return the axis-aligned bounds of the children's live geometry."""
 
         bounds = []
         for obj in self._objects.values():
-            if isinstance(obj, CompoundObject) and not obj._has_geometry:
-                continue
+            if isinstance(obj, CompoundObject):
+                obj._ensure_bounds()
+                if not obj._has_geometry:
+                    continue
             if isinstance(obj, (Renderable, Line)):
                 vertices = obj.location() if isinstance(obj, Line) else obj.vertices()
                 if vertices:

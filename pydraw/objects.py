@@ -345,6 +345,12 @@ class Object:
     """
 
     _PEN_SUPPORTED = True
+    _parents = None  # Allocated only when this object joins a compound.
+
+    def _invalidate_compounds(self):
+        if self._parents:
+            for parent in self._parents:
+                parent._invalidate_bounds()
 
     def __init__(self, screen: Screen, x: float = 0, y: float = 0, location: Location = None):
         verify(screen, Screen, x, (float, int), y, (float, int), location, Location)
@@ -582,6 +588,7 @@ class Renderable(Object):
         self._screen._register_render_source(self._render_node, self._render_id)
 
     def _invalidate_render(self):
+        self._invalidate_compounds()
         self._screen._invalidate_render(self._render_id)
 
     def __init__(self, screen: Screen, x: float = 0, y: float = 0, width: float = 10, height: float = 10,
@@ -3465,6 +3472,7 @@ class Line(Object):
         )
 
     def _invalidate_render(self):
+        self._invalidate_compounds()
         self._screen._invalidate_render(self._render_id)
 
     def _restore_render(self):
