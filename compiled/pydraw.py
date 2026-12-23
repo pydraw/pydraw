@@ -2056,23 +2056,9 @@ class Location:
                     self._y += value[1]
                     return self
 
-        diff = (0, 0)
-
-        # Basically we don't have an empty tuple at the start.
-        if len(args) > 0 and (type(args[0]) is float or type(args[0]) is int or type(args[0]) is Location or
-                              type(args[0]) is tuple and not len(args[0]) == 0):
-            if len(args) == 1 and (type(args[0]) is tuple or type(args[0]) is Location):
-                diff = (args[0][0], args[0][1])
-            elif len(args) == 2 and all(type(arg) is float or type(arg) is int for arg in args):
-                diff = (args[0], args[1])
-            else:
-                raise InvalidArgumentError(
-                    'Location#move(): expected a tuple/Location or two numbers (dx, dy).'
-                )
-        elif len(kwargs) == 0:
-            raise InvalidArgumentError(
-                'Location#move(): expected a tuple/Location or two numbers (dx, dy).'
-            )
+        # Reuse constructor validation for mixed arguments and malformed
+        # tuples before either coordinate can change.
+        diff = Location(*args) if args or not kwargs else (0, 0)
 
         verify_keywords(kwargs, ('dx', 'dy'), 'Location#move()', case_sensitive=False)
         for (name, value) in kwargs.items():
@@ -2146,23 +2132,9 @@ class Location:
                     self._y = value[1]
                     return self
 
-        location = (self._x, self._y)
-
-        # Basically we don't have an empty tuple at the start.
-        if len(args) > 0 and (type(args[0]) is float or type(args[0]) is int or type(args[0]) is Location or
-                              type(args[0]) is tuple and not len(args[0]) == 0):
-            if len(args) == 1 and (type(args[0]) is tuple or type(args[0]) is Location):
-                location = (args[0][0], args[0][1])
-            elif len(args) == 2 and all(type(arg) is float or type(arg) is int for arg in args):
-                location = (args[0], args[1])
-            else:
-                raise InvalidArgumentError(
-                    'Location#moveto(): expected a tuple/Location or two numbers (x, y).'
-                )
-        elif len(kwargs) == 0:
-            raise InvalidArgumentError(
-                'Location#moveto(): expected a tuple/Location or two numbers (x, y).'
-            )
+        # Reuse constructor validation for mixed arguments and malformed
+        # tuples before either coordinate can change.
+        location = Location(*args) if args or not kwargs else (self._x, self._y)
 
         verify_keywords(kwargs, ('x', 'y'), 'Location#moveto()', case_sensitive=False)
         for (name, value) in kwargs.items():
