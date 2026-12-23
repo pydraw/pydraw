@@ -49,6 +49,19 @@ class LineTest(unittest.TestCase):
         line = Line(self.screen, 100, 100, 200, 150)
         self.assertEqual(line.location(), (Location(100, 100), Location(200, 150)))
 
+    def test_axis_access_requires_an_explicit_position(self):
+        line = Line(self.screen, (12, -3), (3, 6))
+        for axis in ('x', 'y'):
+            for args in ((), (10,)):
+                with self.subTest(axis=axis, args=args):
+                    with self.assertRaisesRegex(UnsupportedError, 'pos1.*pos2.*center'):
+                        getattr(line, axis)(*args)
+        self.assertEqual(line.location(), (Location(12, -3), Location(3, 6)))
+        line.moveto(x1=10, y2=5)
+        self.assertEqual(line.pos1().x(), 10)
+        self.assertEqual(line.pos2().y(), 5)
+        self.assertEqual(line.center(), Location(6.5, 1))
+
     def test_center_returns_independent_midpoint(self):
         line = Line(self.screen, (8, -5), (-3, 2))
         center = line.center()

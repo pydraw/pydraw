@@ -5,7 +5,7 @@ Objects in the PyDraw library
 """
 
 import math
-from typing import TYPE_CHECKING, Optional, Tuple, Union, List, overload as _overload
+from typing import TYPE_CHECKING, NoReturn, Optional, Tuple, Union, List, overload as _overload
 # import asyncio
 
 # from pydraw.errors import *  # util gives us our errors for us :)
@@ -3469,6 +3469,28 @@ class Line(Object):
 
     def _restore_render(self):
         self._screen._register_render_source(self._render_node, self._render_id)
+
+    def x(self, x: float = None) -> NoReturn:
+        """A line has two endpoints. Reading or setting its x coordinate raises ``UnsupportedError``.
+
+        Read ``line.pos1().x()``, ``line.pos2().x()``, or ``line.center().x()``.
+        Set an endpoint with ``line.moveto(x1=50)`` or ``line.moveto(x2=50)``.
+        """
+        raise UnsupportedError(
+            'Line#x(): use pos1().x(), pos2().x(), or center().x(). '
+            'Set an endpoint with moveto(x1=...) or moveto(x2=...).'
+        )
+
+    def y(self, y: float = None) -> NoReturn:
+        """A line has two endpoints. Reading or setting its y coordinate raises ``UnsupportedError``.
+
+        Read ``line.pos1().y()``, ``line.pos2().y()``, or ``line.center().y()``.
+        Set an endpoint with ``line.moveto(y1=50)`` or ``line.moveto(y2=50)``.
+        """
+        raise UnsupportedError(
+            'Line#y(): use pos1().y(), pos2().y(), or center().y(). '
+            'Set an endpoint with moveto(y1=...) or moveto(y2=...).'
+        )
 
     @_overload
     def pos1(self) -> Location: ...
