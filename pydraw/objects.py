@@ -1561,6 +1561,7 @@ class RoundedRectangle(CustomRenderable):
 
         if radius is not None:
             self._radius = self._validate_radius(radius)
+            self._bounds_sig = None
             self._update_coords()
 
         return self._radius
@@ -1660,8 +1661,6 @@ class CustomPolygon(CustomRenderable):
         self._angle = rotation
         self._visible = visible
 
-        self._screen._add(self)
-
         if len(vertices) < 3:
             raise InvalidArgumentError(
                 'CustomPolygon(): expected at least three vertices.'
@@ -1705,6 +1704,7 @@ class CustomPolygon(CustomRenderable):
         self._pivot_x = (mean_x - xmin) / self._base_width if self._base_width else 0
         self._pivot_y = (mean_y - ymin) / self._base_height if self._base_height else 0
 
+        self._screen._add(self)
         self._register_render()
 
         if self._angle % 360 != 0:
@@ -2106,6 +2106,7 @@ class Oval(Renderable):
             self._shape = self._generate_vertices(_NORMALIZED_SHAPE_SIZE / 2, wedges=wedges)
             self._wedges = wedges
             self._custom_wedges = True
+            self._bounds_sig = None
             self._update_coords()
 
         return self._wedges
@@ -2163,18 +2164,11 @@ class Oval(Renderable):
 
     @staticmethod
     def _generate_vertices(radius, angle: float = 18, wedges: int = None):
-        relative_vertices = []
-
         if wedges is not None:
-            angle = 360 / wedges
-
-        for x in range(0, 360, int(angle)):
-            radians = math.radians(x)
-            x = radius * math.cos(radians)
-            y = radius * math.sin(radians)
-            relative_vertices.append((x, y))
-
-        return relative_vertices
+            angles = (math.tau * i / wedges for i in range(wedges))
+        else:
+            angles = (math.radians(i) for i in range(0, 360, int(angle)))
+        return [(radius * math.cos(a), radius * math.sin(a)) for a in angles]
 
 
 class Triangle(Renderable):
@@ -2890,7 +2884,6 @@ class Text(CustomRenderable):
                    bold, italic, underline, strikethrough, rotation, visible):
         self._screen = screen
         self._location = Location(x, y)
-        self._screen._add(self)
 
         self._text = text if text is not None else ''
         self._color = color
@@ -2912,6 +2905,7 @@ class Text(CustomRenderable):
         true_width, true_height = self._calculate_transform()
         self._width = true_width
         self._height = true_height * (self._text.count('\n') + 1)
+        self._screen._add(self)
         self._register_render()
 
     def _place(self) -> tuple:

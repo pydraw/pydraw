@@ -18,6 +18,7 @@ from pydraw import (
     CompoundObject,
     CustomPolygon,
     Image,
+    InvalidArgumentError,
     Line,
     Location,
     Oval,
@@ -140,6 +141,34 @@ class RenderCompatibilityTest(unittest.TestCase):
             self._item_widget_coordinates(self._item_for(oval)),
             self._flatten(oval.vertices()),
         )
+
+    def test_custom_wedges_preserve_exact_count_and_refresh_bounds(self):
+        oval = Oval(self.screen, 10, 20, 80, 40)
+        oval.bounds()
+        for count in (23, 41, 361):
+            with self.subTest(count=count):
+                oval.wedges(count)
+                self.screen.update()
+                vertices = oval.vertices()
+                self.assertEqual(len(vertices), count)
+                self.assertAlmostEqual(oval.bounds()[0].x(), min(v.x() for v in vertices))
+                self.assertCoordinatesAlmostEqual(
+                    self._item_widget_coordinates(self._item_for(oval)), self._flatten(vertices),
+                )
+
+    def test_radius_change_invalidates_rotated_bounds(self):
+        shape = RoundedRectangle(self.screen, 50, 60, 80, 40, radius=20, rotation=45)
+        old_width = shape.bounds()[1]
+        shape.radius(0)
+        self.assertGreater(shape.bounds()[1], old_width)
+
+    def test_rejected_objects_are_not_registered_on_the_screen(self):
+        before = self.screen.objects()
+        with self.assertRaises(InvalidArgumentError):
+            CustomPolygon(self.screen, [(1, 2), (3, 4)])
+        with self.assertRaises(InvalidArgumentError):
+            Text(self.screen, 'test', 0, 0, size='large')
+        self.assertEqual(self.screen.objects(), before)
 
     def test_rounded_rectangle_uses_geometry_not_stroke_width(self):
         shape = RoundedRectangle(
