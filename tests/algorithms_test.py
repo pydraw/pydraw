@@ -4,7 +4,7 @@ Algorithms Test: Tests all algorithms (IE: overlaps(), contains(), etc).
 
 import os
 import unittest
-from pydraw import Screen, Color, Location, Rectangle, Triangle, Oval, Line, CustomPolygon, Image
+from pydraw import Screen, Color, Location, Rectangle, Triangle, Oval, Line, CustomPolygon, Image, Polygon
 from pydraw.errors import InvalidArgumentError
 
 IMAGE_PATH = os.path.join(os.path.dirname(__file__), '..', 'images', 'cool_barry.jpg')
@@ -67,10 +67,29 @@ class AlgorithmsTest(unittest.TestCase):
     def test_contains_rejects_malformed_single_argument(self):
         shape = Rectangle(self.screen, 100, 100, 100, 100)
 
-        for invalid in ((1, 2, 3), 'not-a-location', [1, 2]):
+        for invalid in ((1, 2, 3), ('x', 2), (1, None), 'not-a-location', [1, 2]):
             with self.subTest(invalid=invalid):
                 with self.assertRaises(InvalidArgumentError):
                     shape.contains(invalid)
+
+    def test_polygon_contains_uses_actual_vertices(self):
+        triangle = Polygon(self.screen, 3, 100, 100, 100, 100)
+        self.assertTrue(triangle.contains(150, 90))
+        self.assertFalse(triangle.contains(120, 90))
+
+    def test_visibility_does_not_change_rotated_collision_geometry(self):
+        bar = Rectangle(self.screen, 100, 100, 100, 10, rotation=90)
+        box = Rectangle(self.screen, 146, 132, 5, 5)
+        self.assertTrue(bar.overlaps(box))
+        bar.visible(False)
+        self.assertTrue(bar.overlaps(box))
+        self.assertTrue(box.overlaps(bar))
+
+    def test_line_wholly_inside_shape_intersects(self):
+        shape = Rectangle(self.screen, 0, 0, 30, 30)
+        line = Line(self.screen, 5, 5, 20, 10)
+        self.assertTrue(line.intersects(shape))
+        self.assertTrue(line.intersects(shape.vertices()))
 
     def test_nested_bounding_boxes_do_not_imply_polygon_overlap(self):
         # The small square is inside the diamond's axis-aligned bounding box,

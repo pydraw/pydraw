@@ -5500,41 +5500,16 @@ class Renderable(Object):
         :return: a boolean value representing whether the point is within the vertices of the object.
         """
 
-        x, y = 0, 0
-        if len(args) == 1:
-            verify(args[0], (tuple, Location))
-            if type(args[0]) is Location:
-                x = args[0].x()
-                y = args[0].y()
-            elif type(args[0]) is tuple and len(args[0]) == 2:
-                x = args[0][0]
-                y = args[0][1]
-            else:
-                raise InvalidArgumentError(
-                    'Renderable#contains(): tuple arguments must contain exactly two values.'
-                )
-        elif len(args) == 2:
-            verify(args[0], (float, int), args[1], (float, int))
-            if type(args[0]) is not float and type(args[0]) is not int \
-                    and type(args[1]) is not float and type(args[1]) is not int:
-                raise InvalidArgumentError(
-                    'Renderable#contains(): expected a tuple/Location or two numbers (x, y).'
-                )
-            x = args[0]
-            y = args[1]
+        if len(args) == 2 and all(type(value) in (int, float) for value in args):
+            x, y = args
         else:
-            raise InvalidArgumentError(
-                'Renderable#contains(): expected a tuple/Location or two numbers (x, y).'
-            )
+            x, y = Location(*args)
 
-        # If the point isn't remotely near us, we don't need to perform any calculations.
-        if not isinstance(self, CustomRenderable) and self._angle == 0:
-            if self.y() > 0 and self.x() > 0:
-                if not (self.x() <= x <= (self.x() + self.width()) and self.y() <= y <= (self.y() + self.height())):
-                    return False
-
-        # the contains algorithm uses the line-intersects algorithm to determine if a point is within a polygon.
-        # we are going to cast a ray from our point to the positive x. (left to right)
+        # A polygon's vertices can extend outside its nominal dimensions.
+        if not isinstance(self, (CustomRenderable, Polygon)) and self._angle == 0:
+            if not (self.x() <= x <= self.x() + self.width()
+                    and self.y() <= y <= self.y() + self.height()):
+                return False
 
         # Pre-extract raw (x, y) floats once so the ray-cast loop does pure
         # float math instead of calling Location.x()/.y() on every vertex, every
@@ -5596,15 +5571,9 @@ class Renderable(Object):
         if not isinstance(other, Renderable):
             raise TypeError('Passed non-renderable into Renderable#overlaps(), which takes only Renderables!')
 
-        if self._visible:
-            bounds = self.bounds()
-        else:
-            bounds = Location(self.x() - self.width() * .5, self.y() - self.height() * .5), self.width() * 1.5, self.height() * 1.5
-
-        if other._visible:
-            other_bounds = other.bounds()
-        else:
-            other_bounds = Location(other.x() - other.width() * .5, other.y() - other.height() * .5), other.width() * 1.5, other.height() * 1.5
+        # Visibility only controls drawing. Collisions use the same live geometry.
+        bounds = self.bounds()
+        other_bounds = other.bounds()
 
         min_ax = bounds[0].x()
         max_ax = min_ax + bounds[1]
@@ -5623,51 +5592,6 @@ class Renderable(Object):
         a_above_b = min_ay > max_by
         a_below_b = max_ay < min_by
 
-        # Only optimize if the angle is not zero.
-        # if self._angle % 360 == 0 and other._angle % 360 == 0:
-        #     min_ax = x
-        #     max_ax = x + width
-        #
-        #     min_bx = other_x
-        #     max_bx = other_x + other_width
-        #
-        #     min_ay = y
-        #     max_ay = y + height
-        #
-        #     min_by = other_y
-        #     max_by = other_y + other_height
-        #
-        #     a_left_b = max_ax < min_bx
-        #     a_right_b = min_ax > max_bx
-        #     a_above_b = min_ay > max_by
-        #     a_below_b = max_ay < min_by
-        # else:
-        #     hypotenuse = math.sqrt(width ** 2 + height ** 2) + 1
-        #     other_hypotenuse = math.sqrt(other_width ** 2 + other_height ** 2) + 1
-        #
-        #     center = Location(x + width / 2, y + height / 2)
-        #     other_center = Location(other_x + other_width / 2, other_y + other_height / 2)
-        #
-        #     min_ax = center.x() - (hypotenuse / 2)
-        #     max_ax = center.x() + (hypotenuse / 2)
-        #
-        #     min_bx = other_center.x() - (other_hypotenuse / 2)
-        #     max_bx = other_center.x() + (other_hypotenuse / 2)
-        #
-        #     min_ay = center.y() - (hypotenuse / 2)
-        #     max_ay = center.y() + (hypotenuse / 2)
-        #
-        #     min_by = other_center.y() - (other_hypotenuse / 2)
-        #     max_by = other_center.y() + (other_hypotenuse / 2)
-        #
-        #     a_left_b = max_ax < min_bx
-        #     a_right_b = min_ax > max_bx
-        #     a_above_b = min_ay > max_by
-        #     a_below_b = max_ay < min_by
-
-        # Do a base check to make sure they are even remotely near each other.
-        # TODO: Re-optimize with rotation in mind.
-        # if other._angle % 360 == 0 and self._angle % 360 == 0:
         if a_left_b or a_right_b or a_above_b or a_below_b:
             return False
 
@@ -8414,7 +8338,10 @@ class Line(Object):
                 if orientation4 == 'co-linear' and point_on_segment(edge2[0], edge1[1], edge2[1]):
                     return True
 
-        # If none of the above conditions were ever met we just return False. Hopefully we are correct xD.
+        # With no edge crossings, a segment can still lie entirely inside.
+        if len(shape2_edges) >= 3:
+            vertices = [(v.x(), v.y()) for v in shape2[:-1]]
+            return Renderable._contains_point(vertices, self._pos1.x(), self._pos1.y())
         return False
 
     # noinspection PyProtectedMember
