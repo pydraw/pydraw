@@ -258,7 +258,7 @@ Running `python tools/compile.py` from the repository root creates the single-fi
 
 ## License
 
-pyDraw is available under the [MIT License](https://github.com/pydraw/pydraw/blob/master/LICENSE.md).
+pyDraw is available under the [MIT License](https://github.com/pydraw/pydraw/blob/5bc57dcd02c16924cd9775cc3908a116ca960a55/LICENSE.md).
 
 Third-party components and examples that carry their own license notices remain
 subject to those notices.
