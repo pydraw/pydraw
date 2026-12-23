@@ -10,20 +10,23 @@
 # add these directories to sys.path here. If the directory is relative to the
 # documentation root, use os.path.abspath to make it absolute, like shown here.
 
-import os
+from pathlib import Path
+import re
 import sys
-sys.path.insert(0, os.path.abspath('../../pydraw'))
-sys.path.insert(0, os.path.abspath('../../'))
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
 
 
 # -- Project information -----------------------------------------------------
 
 project = 'pydraw'
-copyright = '2024, Noah Coetsee'
+copyright = '2021–2026, Noah Coetsee'
 author = 'Noah Coetsee'
 
-# The full version, including alpha/beta/rc tags
-release = '2.1.1'
+# Build from the checkout even if an older version is installed locally.
+setup_source = (ROOT / 'setup.py').read_text(encoding='utf-8')
+version = release = re.search(r'''(?m)^\s*version\s*=\s*["']([^"']+)["']''', setup_source)[1]
 
 
 # -- General configuration ---------------------------------------------------

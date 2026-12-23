@@ -249,12 +249,14 @@ class Location:
         return self
 
     def x(self, new_x: float = None) -> float:
+        """Get or set the horizontal coordinate."""
         if new_x is not None:
             self._x = new_x
 
         return self._x
 
     def y(self, new_y: float = None) -> float:
+        """Get or set the vertical coordinate."""
         if new_y is not None:
             self._y = new_y
 

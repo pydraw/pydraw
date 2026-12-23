@@ -297,13 +297,14 @@ class CompoundObject(Object):
         """
         Calculate the center point of the CompoundObject.
 
-        With the default ``centroid=True``, this is the arithmetic mean of the
-        child rotation centers (the vertex mean for a CustomPolygon).
-        With ``centroid=False``, it is the midpoint of the
-        compound's axis-aligned bounding box.
-        :param centroid: whether to average child centers instead of using the
-            bounding-box midpoint
-        :return: Location of the center
+        By default the group rotates around the average of its children's
+        rotation centers. A line contributes its :meth:`midpoint
+        <pydraw.objects.Line.center>` and a custom polygon contributes the
+        average of its vertices. Empty subgroups are ignored.
+
+        :param centroid: Pass ``False`` to use the midpoint of the group's
+            axis-aligned bounding box.
+        :return: The center as a new Location.
         """
 
         self._ensure_bounds()

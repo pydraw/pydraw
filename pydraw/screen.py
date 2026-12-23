@@ -88,10 +88,10 @@ class Screen:
 
     def color(self, color: Color = None) -> Color:
         """
-        Set the background color of the screen.
+        Get or set the background color of the screen.
 
         :param color: the color to set the background to
-        :return: None
+        :return: The current background color.
         """
 
         if color is not None:
@@ -146,20 +146,12 @@ class Screen:
         return self._backend.canvas_size()
 
     def width(self) -> int:
-        """
-        Returns the width of the CANVAS within the screen. Important.
-
-        :return: an integer representing the width of the canvas
-        """
+        """Return the width of the drawing canvas in pixels."""
 
         return self._dims()[0]
 
     def height(self) -> int:
-        """
-        Returns the height of the CANVAS within the screen. Important.
-
-        :return:
-        """
+        """Return the height of the drawing canvas in pixels."""
 
         return self._dims()[1]
 
@@ -234,8 +226,8 @@ class Screen:
         """
         Prompts the user for keyboard input
 
-        :param: text the text to prompt the user with
-        :param: title the title of the dialog box
+        :param text: The message shown above the input field.
+        :param title: The title of the dialog box.
         :return: the entered text, or None if the prompt was cancelled
         """
 
@@ -252,6 +244,10 @@ class Screen:
         unspecified count, use the corresponding spacing in ``cellsize``
         (width, height). Each cell must span at least one pixel per axis.
         Set ``helpers=False`` to hide coordinate labels.
+
+        Use ``grid(cellsize=(80, 40))`` for cells 80 pixels wide and 40 pixels
+        tall. Grid lines and labels are preserved by :meth:`clear` and removed
+        by :meth:`reset`.
         """
         from pydraw import Line, Text
 
@@ -314,11 +310,7 @@ class Screen:
         self._gridstate = value
 
     def gridlines(self) -> tuple:
-        """
-        Allows you to retrieve the lines of the grid, but note that you cannot modify them!
-
-        :return: a tuple (immutable list) of the gridlines.
-        """
+        """Return the grid's lines as a tuple, excluding coordinate labels."""
 
         return tuple(self._gridlines)
 
@@ -450,6 +442,7 @@ class Screen:
 
     # noinspection PyProtectedMember
     def remove(self, obj):
+        """Remove an object from the screen. Use :meth:`add` to restore it."""
         render_id = getattr(obj, '_render_id', None)
         if render_id is None:
             render_id = getattr(obj, '_ref', None)
@@ -809,6 +802,8 @@ class Screen:
         self._backend.listen()
 
     class Key:
+        """A key passed to a keyboard callback. Compare it directly with a string."""
+
         def __init__(self, key: str):
             self._key = key
 

@@ -2155,12 +2155,14 @@ class Location:
         return self
 
     def x(self, new_x: float = None) -> float:
+        """Get or set the horizontal coordinate."""
         if new_x is not None:
             self._x = new_x
 
         return self._x
 
     def y(self, new_y: float = None) -> float:
+        """Get or set the vertical coordinate."""
         if new_y is not None:
             self._y = new_y
 
@@ -3341,10 +3343,10 @@ class Screen:
 
     def color(self, color: Color = None) -> Color:
         """
-        Set the background color of the screen.
+        Get or set the background color of the screen.
 
         :param color: the color to set the background to
-        :return: None
+        :return: The current background color.
         """
 
         if color is not None:
@@ -3399,20 +3401,12 @@ class Screen:
         return self._backend.canvas_size()
 
     def width(self) -> int:
-        """
-        Returns the width of the CANVAS within the screen. Important.
-
-        :return: an integer representing the width of the canvas
-        """
+        """Return the width of the drawing canvas in pixels."""
 
         return self._dims()[0]
 
     def height(self) -> int:
-        """
-        Returns the height of the CANVAS within the screen. Important.
-
-        :return:
-        """
+        """Return the height of the drawing canvas in pixels."""
 
         return self._dims()[1]
 
@@ -3487,8 +3481,8 @@ class Screen:
         """
         Prompts the user for keyboard input
 
-        :param: text the text to prompt the user with
-        :param: title the title of the dialog box
+        :param text: The message shown above the input field.
+        :param title: The title of the dialog box.
         :return: the entered text, or None if the prompt was cancelled
         """
 
@@ -3505,6 +3499,10 @@ class Screen:
         unspecified count, use the corresponding spacing in ``cellsize``
         (width, height). Each cell must span at least one pixel per axis.
         Set ``helpers=False`` to hide coordinate labels.
+
+        Use ``grid(cellsize=(80, 40))`` for cells 80 pixels wide and 40 pixels
+        tall. Grid lines and labels are preserved by :meth:`clear` and removed
+        by :meth:`reset`.
         """
         # from pydraw import Line, Text
 
@@ -3567,11 +3565,7 @@ class Screen:
         self._gridstate = value
 
     def gridlines(self) -> tuple:
-        """
-        Allows you to retrieve the lines of the grid, but note that you cannot modify them!
-
-        :return: a tuple (immutable list) of the gridlines.
-        """
+        """Return the grid's lines as a tuple, excluding coordinate labels."""
 
         return tuple(self._gridlines)
 
@@ -3703,6 +3697,7 @@ class Screen:
 
     # noinspection PyProtectedMember
     def remove(self, obj):
+        """Remove an object from the screen. Use :meth:`add` to restore it."""
         render_id = getattr(obj, '_render_id', None)
         if render_id is None:
             render_id = getattr(obj, '_ref', None)
@@ -4062,6 +4057,8 @@ class Screen:
         self._backend.listen()
 
     class Key:
+        """A key passed to a keyboard callback. Compare it directly with a string."""
+
         def __init__(self, key: str):
             self._key = key
 
@@ -4351,7 +4348,12 @@ NoneType = type(None)
 
 
 class Pen:
-    # Pen for drawing a line as an object moves around on the screen
+    """Draw a trail by moving the pen between points.
+
+    Call :meth:`start` before moving a standalone pen. A pen returned by
+    :meth:`Object.pen` starts drawing automatically.
+    """
+
     def __init__(self, screen: Screen, x: float, y: float, color: Color = Color('black'), width: int = 2, top: bool = False):
         self._screen = screen
         self._coordinates = []  # contains all coordinates of the lines
@@ -4371,6 +4373,7 @@ class Pen:
         self._stroke_visibility = {}
 
     def location(self) -> Location:
+        """Return the pen's current position."""
         if self._drawing and len(self._coordinates) > 0:
             return self._coordinates[-1]
 
@@ -4514,6 +4517,7 @@ class Pen:
         return new_location
 
     def coordinates(self, *coords: Union[Location, Tuple[float, float]]) -> List[Location]:
+        """Get the current stroke's points or replace them with the supplied points."""
 
         if len(coords) > 0:
             self._coordinates = []
@@ -4531,6 +4535,7 @@ class Pen:
         return self._coordinates
 
     def start(self):
+        """Begin a new stroke at the current position if drawing is paused."""
         if self._drawing:
             return
 
@@ -4540,6 +4545,7 @@ class Pen:
         self._setup()
 
     def stop(self):
+        """Pause drawing and leave completed strokes on the screen."""
         if not self._drawing:
             return
 
@@ -4552,6 +4558,7 @@ class Pen:
         self._drawing = False
 
     def drawing(self, drawing: bool = None) -> bool:
+        """Get or set whether moving the pen draws a stroke."""
         if drawing is not None:
             if drawing and not self._drawing:
                 self.start()
@@ -4561,6 +4568,7 @@ class Pen:
         return self._drawing
 
     def toggle(self) -> bool:
+        """Switch drawing on or off and return the new state."""
         if self._drawing:
             self.stop()
         else:
@@ -4594,6 +4602,7 @@ class Pen:
                 self._ref = None
 
     def color(self, color: Color = None) -> Color:
+        """Get or set the color of the pen's strokes."""
         if color is not None:
             verify(color, Color)
 
@@ -4607,6 +4616,7 @@ class Pen:
         return self._color
 
     def width(self, width: int = None) -> int:
+        """Get or set the stroke width in pixels."""
         if width is not None:
             verify(width, int)
             self._width = width
@@ -4616,6 +4626,7 @@ class Pen:
         return self._width
 
     def top(self, top: bool = None) -> bool:
+        """Get or set whether to draw the pen's strokes above other objects."""
         if top is not None:
             verify(top, bool)
             self._top = top
@@ -4694,6 +4705,7 @@ class Object:
         self._pen = None
 
     def x(self, x: float = None) -> float:
+        """Get or set the horizontal position in pixels."""
         if x is not None:
             verify(x, (float, int))
             self.moveto(x, self.y())
@@ -4701,6 +4713,7 @@ class Object:
         return self._location.x()
 
     def y(self, y: float = None) -> float:
+        """Get or set the vertical position in pixels."""
         if y is not None:
             verify(y, (float, int))
             self.moveto(self.x(), y)
@@ -4708,6 +4721,7 @@ class Object:
         return self._location.y()
 
     def location(self) -> Location:
+        """Return the object's position. Use :meth:`moveto` to reposition it."""
         return self._location
 
     @_overload
@@ -4779,6 +4793,7 @@ class Object:
         self._screen._back(self)
 
     def remove(self) -> None:
+        """Remove the object from its screen."""
         self._screen.remove(self)
 
     # Pen methods
@@ -4810,6 +4825,7 @@ class Object:
             pen.moveto(location)
 
     def pen(self, color: Color = Color('black'), width: int = 2, top: bool = False) -> Pen:
+        """Start or resume a trail and return its pen. Shapes draw from their center."""
         self._check_pen_supported('pen()')
         verify(color, Color, width, int, top, bool)
 
@@ -4827,15 +4843,19 @@ class Object:
         return self._pen
 
     def pen_clear(self) -> None:
+        """Erase all strokes drawn by this object's pen."""
         self._require_pen('pen_clear()').clear()
 
     def pen_stop(self) -> bool:
+        """Stop drawing a trail and return the pen's drawing state."""
         return self._require_pen('pen_stop()').drawing(False)
 
     def pen_width(self, width: int = None) -> int:
+        """Get or set the width of this object's pen in pixels."""
         return self._require_pen('pen_width()').width(width)
 
     def pen_top(self, top: bool = None) -> bool:
+        """Get or set whether the trail is drawn above other objects."""
         return self._require_pen('pen_top()').top(top)
 
     # # noinspection PyProtectedMember
@@ -5832,9 +5852,7 @@ class Renderable(Object):
 
 
 class CustomRenderable(Renderable):
-    """
-    A wrapper class to distintify classes that extend Renderable but have some custom functionality.
-    """
+    """Base class for renderables that provide their own geometry or drawing behavior."""
     pass
 
 
@@ -6307,6 +6325,7 @@ class CustomPolygon(CustomRenderable):
 
 
 class Rectangle(Renderable):
+    """Draw a rectangle from its top-left position, width, and height."""
 
     # Two constructor forms: (x, y) and (location). The dispatcher honors
     # default arguments, so each full signature also covers every shorter call
@@ -6350,6 +6369,7 @@ class Rectangle(Renderable):
 
 
 class Oval(Renderable):
+    """Draw an oval inside a bounding rectangle. Use equal dimensions for a circle."""
 
     _default = ((10, 0), (9.51, 3.09), (8.09, 5.88),
                 (5.88, 8.09), (3.09, 9.51), (0, 10), (-3.09, 9.51),
@@ -6434,6 +6454,10 @@ class Oval(Renderable):
         return self._height
 
     def wedges(self, wedges: int = None) -> int:
+        """Get the number of oval segments or set it to an integer of at least 20.
+
+        Setting the count draws the oval as a polygon with that many edges.
+        """
         if wedges is not None:
             verify(wedges, int)
             if wedges < 20:
@@ -6507,6 +6531,7 @@ class Oval(Renderable):
 
 
 class Triangle(Renderable):
+    """Draw a triangle inside the rectangle defined by its position, width, and height."""
 
     # Two constructor forms: (x, y) and (location). The dispatcher honors
     # default arguments, so each full signature also covers every shorter call.
@@ -6545,6 +6570,7 @@ class Triangle(Renderable):
 
 
 class Polygon(Renderable):
+    """Draw a polygon with at least three sides, scaled to the requested dimensions."""
 
     _num_sides: int
     _shape: tuple
@@ -7172,6 +7198,8 @@ class Image(Renderable):
 
 
 class Text(CustomRenderable):
+    """Draw text at a position. Use a newline character to start another line."""
+
     _aligns = ('left', 'center', 'right')
 
     # Four constructor forms ((x, y)/(location), each with optional Color) defer to _init_text.
@@ -7729,6 +7757,13 @@ class Text(CustomRenderable):
 
 
 class Line(Object):
+    """A straight segment between two points on a Screen.
+
+    Supply four coordinates, as in ``Line(screen, 0, 0, 100, 50)``, or two
+    points, as in ``Line(screen, (0, 0), (100, 50))``. Each point can be a
+    tuple or a :class:`~pydraw.location.Location`.
+    """
+
     _PEN_SUPPORTED = False
 
     def __init__(self, screen: Screen, *args, color: Color = Color('black'), thickness: int = 1, dashes=None,
@@ -8002,8 +8037,6 @@ class Line(Object):
         self._update_angle()
         self._invalidate_render()
 
-    # noinspection PyUnusedLocal
-    # TODO: Allow for point specification (center)
     @_overload
     def lookat(self, location: Union[Location, Tuple[float, float]], point: int = ...) -> None: ...
 
@@ -8126,16 +8159,25 @@ class Line(Object):
         return self._angle
 
     def location(self) -> tuple:
-        """
-        Returns the locations of both the endpoints
-
-        :return: the locations of both the endpoints
-        """
+        """Return both endpoints as a tuple. Use :meth:`center` for their midpoint."""
 
         return self._pos1, self._pos2
 
     def center(self) -> Location:
-        """Return a new Location at the midpoint of the two endpoints."""
+        """Return the midpoint between :meth:`pos1` and :meth:`pos2`.
+
+        Each call returns a new :class:`~pydraw.location.Location`. Moving
+        that location leaves the endpoints unchanged. Call ``center()`` again
+        after moving or rotating the line to get its new midpoint.
+
+        .. code-block:: python
+
+            line = Line(screen, 0, 0, 100, 50)
+            midpoint = line.center()
+            print(midpoint.x(), midpoint.y())  # 50.0 25.0
+
+        .. versionadded:: 3.0a2
+        """
         return Location(
             (self._pos1.x() + self._pos2.x()) / 2,
             (self._pos1.y() + self._pos2.y()) / 2,
@@ -8234,10 +8276,10 @@ class Line(Object):
 
     def transform(self, transform: tuple = None):
         """
-        Copy the line's length and angle!
+        Return the line's current length in pixels and angle in degrees.
 
-        :param transform:
-        :return:
+        :param transform: Omit this argument. Setting a line transform is unsupported.
+        :return: A tuple of ``(length, rotation)``.
         """
 
         if transform is not None:
@@ -8672,13 +8714,14 @@ class CompoundObject(Object):
         """
         Calculate the center point of the CompoundObject.
 
-        With the default ``centroid=True``, this is the arithmetic mean of the
-        child rotation centers (the vertex mean for a CustomPolygon).
-        With ``centroid=False``, it is the midpoint of the
-        compound's axis-aligned bounding box.
-        :param centroid: whether to average child centers instead of using the
-            bounding-box midpoint
-        :return: Location of the center
+        By default the group rotates around the average of its children's
+        rotation centers. A line contributes its :meth:`midpoint
+        <pydraw.objects.Line.center>` and a custom polygon contributes the
+        average of its vertices. Empty subgroups are ignored.
+
+        :param centroid: Pass ``False`` to use the midpoint of the group's
+            axis-aligned bounding box.
+        :return: The center as a new Location.
         """
 
         self._ensure_bounds()
