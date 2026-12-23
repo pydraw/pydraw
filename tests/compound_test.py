@@ -9,7 +9,7 @@ unit.
 import os
 import unittest
 from unittest import mock
-from pydraw import Screen, Location, Color, Rectangle, Polygon, Triangle, Image, CustomPolygon, Text
+from pydraw import Screen, Location, Color, Rectangle, Polygon, Triangle, Image, CustomPolygon, Text, Line
 from pydraw.backends.recording import RecordingRuntime
 from pydraw.compound import CompoundObject
 from pydraw.errors import InvalidArgumentError
@@ -207,6 +207,85 @@ class CompoundObjectTest(unittest.TestCase):
         removed = comp.remove(a)
         self.assertIs(removed, a)
         self.assertEqual(len(comp.objects()), 1)
+
+    def test_removing_leftmost_child_updates_nested_bounds_before_moveto(self):
+        a, b, inner = self._pair()
+        outer = CompoundObject(inner)
+        inner.remove(a)
+        self.assertEqual(inner.width(), 20)
+        self.assertEqual(outer.x(), 100)
+        outer.moveto(40, 10)
+        self.assertEqual(b.location(), Location(40, 10))
+        self.assertEqual(a.location(), Location(0, 0))
+
+    def test_named_replacement_and_removal_use_live_bounds(self):
+        a = Rectangle(self.screen, 0, 0, 80, 40)
+        b = Rectangle(self.screen, 100, 40, 40, 10, rotation=90)
+        group = CompoundObject(child=a)
+        group.add(b, name='child')
+        self._assert_at(group, 115, 25)
+        self.assertAlmostEqual(group.width(), 10)
+        self.assertAlmostEqual(group.height(), 40)
+        self.assertIs(group.remove(b), b)
+        self.assertEqual((group.width(), group.height()), (0, 0))
+        self.assertEqual(group.center(), group.location())
+        group.add(a)
+        self._assert_at(group, 0, 0)
+        self.assertEqual(group.width(), 80)
+
+    def test_line_bounds_and_midpoint_follow_group_transforms(self):
+        line = Line(self.screen, 30, 5, 10, 15)
+        group = CompoundObject(line)
+        self._assert_at(group, 10, 5)
+        self.assertEqual((group.width(), group.height()), (20, 10))
+        group.moveto(0, 0)
+        group.rotate(90, pivot=Location(0, 0))
+        self._assert_at(line.pos1(), 0, 20)
+        self._assert_at(line.pos2(), -10, 0)
+        self._assert_at(group.center(), -5, 10)
+        self._assert_at(group, -10, 0)
+
+    def test_nested_collision_queries_and_invalid_points(self):
+        a, b, inner = self._pair()
+        outer = CompoundObject(inner)
+        self.assertTrue(outer.contains((10, 10)))
+        self.assertTrue(outer.overlaps(Rectangle(self.screen, 5, 5, 20, 20)))
+        for point in (None, 'invalid', (1,), (1, 2, 3), ('x', 3)):
+            with self.assertRaises(InvalidArgumentError):
+                inner.contains(point)
+
+    def test_cyclic_membership_is_rejected_before_mutation(self):
+        a, b, inner = self._pair()
+        outer = CompoundObject(inner)
+        for group in (inner, outer):
+            with self.assertRaises(InvalidArgumentError):
+                inner.add(group)
+        self.assertEqual(inner.objects(), (a, b))
+
+    def test_shared_child_is_transformed_once_across_groups(self):
+        a, b, inner = self._pair()
+        outer = CompoundObject(inner, shared=a)
+        self.screen.update()
+        outer.move(4, 8)
+        self.screen.update()
+        self._assert_at(a, 4, 8)
+        self.assertEqual(self.screen._backend.nodes[a._render_id].points[0], (4, 8))
+        outer.rotate(90, pivot=Location(0, 0))
+        self._assert_at(a.center(), -18, 14)
+        self.assertEqual(a.rotation(), 90)
+        self.assertEqual(inner.rotation(), 90)
+
+    def test_empty_or_moving_subgroup_does_not_leave_stale_parent_bounds(self):
+        a, b, _ = self._pair()
+        child = CompoundObject(a)
+        parent = CompoundObject(child, b)
+        child.move(10, 0)
+        self.assertEqual(parent.width(), 110)
+        child.remove(a)
+        self.assertEqual(parent.width(), 20)
+        self.assertEqual(parent.center(), b.center())
+        child.add(a)
+        self.assertEqual(parent.width(), 110)
 
     def test_remove_unknown_entry_returns_none(self):
         a, b, comp = self._pair()

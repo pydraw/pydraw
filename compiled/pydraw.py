@@ -8450,11 +8450,12 @@ class Line(Object):
         self._check()
         self._invalidate_render()
 
-from typing import Optional, Union, Tuple, overload as _overload
+from typing import Optional, Tuple, overload as _overload
+from weakref import WeakSet
 
 # from pydraw import Object, Renderable, verify
 # from pydraw import Location, Color
-# from pydraw.objects import CustomPolygon, Text, Rectangle, RoundedRectangle, Oval, Triangle, Polygon, Image
+# from pydraw.objects import CustomPolygon, Text, Rectangle, RoundedRectangle, Oval, Triangle, Polygon, Image, Line
 # from pydraw.errors import *
 
 import math
@@ -8498,6 +8499,10 @@ class CompoundObject(Object):
         self._location, self._end = self._calculate_bounds()
 
         self._angle = 0
+        self._parents = WeakSet()
+        for child in self._objects.values():
+            if isinstance(child, CompoundObject):
+                child._parents.add(self)
 
     def x(self, x: float = None) -> float:
         """
@@ -8556,22 +8561,22 @@ class CompoundObject(Object):
         if dx == 0 and dy == 0:
             return
 
-        leaves = tuple(self._leaf_objects())
-        if (len({id(obj) for obj in leaves}) == len(leaves)
-                and all(self._batchable(obj)
-                        and obj._screen._backend.supports_group_translation()
-                        for obj in leaves)):
+        leaves, compounds = self._transform_members()
+        if all(self._batchable(obj) and obj._screen._backend.supports_group_translation()
+               for obj in leaves):
             groups = {}
             for obj in leaves:
                 groups.setdefault(obj._screen, []).append(obj._render_id)
-            self._move_cached(dx, dy)
+                self._move_child_cached(obj, dx, dy)
             for screen, render_ids in groups.items():
                 screen._translate_render_group(self, render_ids, dx, dy)
-            return
+        else:
+            for obj in leaves:
+                obj.move(dx, dy)
 
-        for obj in self._objects.values():
-            obj.move(dx, dy)
-        self._shift_bounds(dx, dy)
+        for group in compounds:
+            group._shift_bounds(dx, dy)
+        self._refresh_parents()
 
     @_overload
     def moveto(self, x: float, y: float) -> None: ...
@@ -8661,7 +8666,8 @@ class CompoundObject(Object):
         cosine = math.cos(angle_diff_rad)
         sine = math.sin(angle_diff_rad)
 
-        for obj in self._objects.values():
+        leaves, compounds = self._transform_members()
+        for obj in leaves:
             if self._rotation_batchable(obj):
                 if isinstance(obj, CustomPolygon):
                     center_x, center_y = obj._rotation_center()
@@ -8698,11 +8704,10 @@ class CompoundObject(Object):
             rotated_center = obj.center()
             obj.move(new_center_x - rotated_center.x(), new_center_y - rotated_center.y())
 
-        # Update the angle
-        self._angle += angle_diff
-
-        # Update the values
-        self.update()
+        for group in compounds:
+            group._angle += angle_diff
+            group.update()
+        self._refresh_parents()
 
     def rotation(self, angle: float = None) -> float:
         """
@@ -8730,11 +8735,12 @@ class CompoundObject(Object):
         :return: Location of the center
         """
 
-        if not centroid:
+        if not centroid or not self._has_geometry:
             return Location((self._location.x() + self._end.x()) / 2, (self._location.y() + self._end.y()) / 2)
 
         centers = [obj._rotation_center() if isinstance(obj, CustomPolygon) else obj.center()
-                   for obj in self._objects.values()]
+                   for obj in self._objects.values()
+                   if not isinstance(obj, CompoundObject) or obj._has_geometry]
         center_x = sum(center.x() for center in centers) / len(centers)
         center_y = sum(center.y() for center in centers) / len(centers)
 
@@ -8757,38 +8763,9 @@ class CompoundObject(Object):
         :return: True if the CompoundObject contains the Location, False otherwise
         """
 
-        x, y = 0, 0
-
-        if len(args) == 1:
-            verify(args, (tuple, Location))
-            if type(args[0]) is Location:
-                x = args[0].x()
-                y = args[0].y()
-            elif type(args[0]) is tuple and len(args[0]) == 2:
-                x = args[0][0]
-                y = args[0][1]
-        elif len(args) == 2:
-            verify(args[0], (float, int), args[1], (float, int))
-            if type(args[0]) is not float and type(args[0]) is not int \
-                    and type(args[1]) is not float and type(args[1]) is not int:
-                raise InvalidArgumentError(
-                    'CompoundObject#contains(): expected a tuple/Location or two numbers (x, y).'
-                )
-            x = args[0]
-            y = args[1]
-        else:
-            raise InvalidArgumentError(
-                'CompoundObject#contains(): expected a tuple/Location or two numbers (x, y).'
-            )
-
-        for obj in self._objects.values():
-            if not isinstance(obj, Renderable):
-                continue
-
-            if obj.contains(x, y):
-                return True
-
-        return False
+        point = Location(*args)
+        return any(obj.contains(point) for obj in self._leaf_objects()
+                   if isinstance(obj, Renderable))
 
     def overlaps(self, other: 'Renderable') -> bool:
         """
@@ -8801,14 +8778,8 @@ class CompoundObject(Object):
         if not isinstance(other, Renderable):
             raise TypeError('Passed non-renderable into Renderable#overlaps(), which takes only Renderables!')
 
-        for obj in self._objects.values():
-            if not isinstance(obj, Renderable):
-                continue
-
-            if obj.overlaps(other):
-                return True
-
-        return False
+        return any(obj.overlaps(other) for obj in self._leaf_objects()
+                   if isinstance(obj, Renderable))
 
     def front(self) -> None:
         """
@@ -8849,36 +8820,41 @@ class CompoundObject(Object):
         if name is None:
             name = str(obj)
 
+        if isinstance(obj, CompoundObject):
+            if self._has_ancestor(obj):
+                raise InvalidArgumentError('CompoundObject#add(): groups cannot contain themselves.')
+            obj._parents.add(self)
+
+        previous = self._objects.get(name)
         self._objects[name] = obj
-
-        # Now we must check if x and y need to change
-        if obj.x() < self._location.x():
-            self._location.x(obj.x())
-
-        if obj.y() < self._location.y():
-            self._location.y(obj.y())
-
-        if obj.x() + obj.width() > self._end.x():
-            self._end.x(obj.x() + obj.width())
-
-        if obj.y() + obj.height() > self._end.y():
-            self._end.y(obj.y() + obj.height())
+        self._membership_changed(previous)
 
     def remove(self, obj: Object = None, name=None) -> Optional[Object]:
+        """Remove by name or object identity and return the removed child, if any.
+
+        Removing the last child leaves a zero-sized group at its last position.
         """
-        Remove an object from the Compound Object
+        if name is None:
+            name = next((key for key, child in self._objects.items() if child is obj), None)
+        removed = self._objects.pop(name, None)
+        if removed is not None:
+            self._membership_changed(removed)
+        return removed
 
-        :param obj: the object to remove
-        :param name: the name the object is registered under
-        :return: the Object that got removed (or None)
-        """
+    def _has_ancestor(self, group):
+        return self is group or any(parent._has_ancestor(group) for parent in self._parents)
 
-        if obj is not None and name is None:
-            return self._objects.pop(str(obj), None)
-        if name is not None:
-            return self._objects.pop(name, None)
+    def _membership_changed(self, previous=None):
+        if isinstance(previous, CompoundObject) and previous not in self._objects.values():
+            previous._parents.discard(self)
+        self.update()
+        self._refresh_parents()
 
-        return None
+    def _refresh_parents(self):
+        if self._parents:
+            for parent in self._parents:
+                parent.update()
+                parent._refresh_parents()
 
     def object(self, name) -> Object:
         """
@@ -8965,13 +8941,21 @@ class CompoundObject(Object):
                 vertex._y += dy
         obj._sync_pen()
 
-    def _move_cached(self, dx, dy):
+    def _transform_members(self):
+        """Transform shared objects once and refresh nested bounds from the inside out."""
+        leaves = {}
+        compounds = {}
+        self._collect_members(leaves, compounds)
+        return leaves.values(), compounds.values()
+
+    def _collect_members(self, leaves, compounds):
         for obj in self._objects.values():
             if isinstance(obj, CompoundObject):
-                obj._move_cached(dx, dy)
+                if id(obj) not in compounds:
+                    obj._collect_members(leaves, compounds)
             else:
-                self._move_child_cached(obj, dx, dy)
-        self._shift_bounds(dx, dy)
+                leaves[id(obj)] = obj
+        compounds[id(self)] = self
 
     def _shift_bounds(self, dx, dy):
         self._location._x += dx
@@ -8984,8 +8968,10 @@ class CompoundObject(Object):
 
         bounds = []
         for obj in self._objects.values():
-            if isinstance(obj, Renderable):
-                vertices = obj.vertices()
+            if isinstance(obj, CompoundObject) and not obj._has_geometry:
+                continue
+            if isinstance(obj, (Renderable, Line)):
+                vertices = obj.location() if isinstance(obj, Line) else obj.vertices()
                 if vertices:
                     xs = [vertex.x() for vertex in vertices]
                     ys = [vertex.y() for vertex in vertices]
@@ -8998,6 +8984,11 @@ class CompoundObject(Object):
             x = obj.x()
             y = obj.y()
             bounds.append((x, y, x + obj.width(), y + obj.height()))
+
+        self._has_geometry = bool(bounds)
+        if not bounds:
+            anchor = getattr(self, '_location', Location(0, 0))
+            return anchor, anchor.clone()
 
         return (
             Location(min(bound[0] for bound in bounds), min(bound[1] for bound in bounds)),
