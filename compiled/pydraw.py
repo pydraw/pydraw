@@ -3314,10 +3314,9 @@ class Screen:
         # store the mouse position
         self._mouse = Location(0, 0)
         self._gridlines = []
-        self._gridstate = False  # grid is disabled by default
+        self._gridstate = None  # None until configured, then visible or hidden.
 
         self._helpers = []
-        self._helperstate = 0
 
         self._scene = None  # We store our current Scene.
         self._pending_scene = None
@@ -3500,62 +3499,72 @@ class Screen:
         return response
 
     def grid(self, rows: int = None, cols: int = None, cellsize: tuple = (50, 50), helpers: bool = True):
+        """Draw a grid, replacing any existing grid.
+
+        ``rows`` divides the height and ``cols`` divides the width. For an
+        unspecified count, use the corresponding spacing in ``cellsize``
+        (width, height). Each cell must span at least one pixel per axis.
+        Set ``helpers=False`` to hide coordinate labels.
+        """
         # from pydraw import Line, Text
 
         verify(rows, int, cols, int, cellsize, tuple, helpers, bool)
+        width, height = self.width(), self.height()
+        if rows is not None and not 1 <= rows <= height:
+            raise InvalidArgumentError('Screen#grid(): rows must be between 1 and the screen height.')
+        if cols is not None and not 1 <= cols <= width:
+            raise InvalidArgumentError('Screen#grid(): cols must be between 1 and the screen width.')
+        if cellsize is None or len(cellsize) != 2 or any(
+                type(step) not in (int, float) or not 1 <= step < math.inf for step in cellsize):
+            raise InvalidArgumentError('Screen#grid(): expected a finite cell width and height of at least 1 pixel.')
 
-        if len(self._gridlines) > 0:
-            [line.remove() for line in self._gridlines]
-            self._gridlines.clear()
-        if len(self._helpers) > 0:
-            [helper.remove() for helper in self._helpers]
-            self._helpers.clear()
+        def divisions(extent, count, step):
+            if count is not None:
+                for i in range(1, count):
+                    yield extent * i / count
+            else:
+                for i in range(1, math.ceil(extent / step)):
+                    yield step * i
+
+        self._clear_grid()
         self._gridstate = True
+        textsize = max(1, int((width + height / 2) / 70))
 
-        if rows is not None:
-            cellsize = (self.height() / rows, cellsize[1])
-        if cols is not None:
-            cellsize = (cellsize[0], self.width() / cols)
-
-        if helpers:
-            textsize = int((self.width() + self.height() / 2) / 70)  # Text size is proportionate to screensize.
-
-        for row in range(int(cellsize[1]), int(self.height()), int(cellsize[1])):
-            line = Line(self, Location(0, row), Location(self.width(), row),
-                        color=Color('lightgray'))
+        def draw(start, end, label, x, y):
+            line = Line(self, start, end, color=Color('lightgray'))
             self._gridlines.append(line)
-            self._objects.remove(line)  # Don't want this in our objects list :)
-
+            self._objects.remove(line)
             if helpers:
-                helper = Text(self, str(row), 15, row, color=Color('gray'), size=textsize)
+                helper = Text(self, f'{label:g}', x, y, color=Color('gray'), size=textsize)
                 helper.move(-helper.width() / 2, -helper.height() / 2)
                 self._helpers.append(helper)
                 self._objects.remove(helper)
 
-        for col in range(int(cellsize[0]), int(self.width()), int(cellsize[0])):
-            line = Line(self, Location(col, 0), Location(col, self.height()),
-                        color=Color('lightgray'))
-            self._gridlines.append(line)
-            self._objects.remove(line)  # Don't want this in our objects list :)
+        for row in divisions(height, rows, cellsize[1]):
+            draw((0, row), (width, row), row, 15, row)
+        for col in divisions(width, cols, cellsize[0]):
+            draw((col, 0), (col, height), col, col, 10)
 
-            if helpers:
-                helper = Text(self, str(col), col, 10, color=Color('gray'), size=textsize)
-                helper.move(-helper.width() / 2, -helper.height() / 2)
-                self._helpers.append(helper)
-                self._objects.remove(helper)
+    def _clear_grid(self):
+        for items in (self._gridlines, self._helpers):
+            for item in items:
+                item.remove()
+            items.clear()
+        self._gridstate = None
 
     def toggle_grid(self, value=None):
-        if value == False and len(self._gridlines) == 0: # If we don't have a grid and are resetting, no need to call grid()
-            return
-
+        """Toggle grid visibility, or explicitly show (``True``) or hide (``False``) it."""
+        verify(value, bool)
         if value is None:
             value = not self._gridstate
+        if self._gridstate is None:
+            if value:
+                self.grid()
+            return
 
-        if len(self._gridlines) == 0:
-            self.grid()  # Create a grid if one does not exist.
-
-        [line.visible(value) for line in self._gridlines]
-        [helper.visible(value) for helper in self._helpers]
+        for item in self._gridlines + self._helpers:
+            item.visible(value)
+        self._gridstate = value
 
     def gridlines(self) -> tuple:
         """
@@ -3841,16 +3850,7 @@ class Screen:
         # already been detached from this Screen.
         self.registry.clear()
 
-        self.toggle_grid(False)
-        for line in self._gridlines:
-            line.remove()
-        self._gridlines.clear()
-
-        for obj in self._helpers:
-            obj.remove()
-        self._helpers.clear()
-        self._helperstate = False
-
+        self._clear_grid()
         self.clear()
 
     def sleep(self, delay: float, delta: bool = False) -> Optional[float]:

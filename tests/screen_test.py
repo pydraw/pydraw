@@ -5,7 +5,7 @@ from unittest import mock
 
 from pydraw import Screen, Color, Location, Rectangle
 from pydraw.backends.tk import TkBackend
-from pydraw.errors import PydrawError
+from pydraw.errors import InvalidArgumentError, PydrawError
 from pydraw.render import RenderBatch
 
 
@@ -117,6 +117,45 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(self.screen.top_right(), Location(800, 0))
         self.assertEqual(self.screen.bottom_left(), Location(0, 600))
         self.assertEqual(self.screen.bottom_right(), Location(800, 600))
+
+    def test_grid_divides_axes_into_exact_counts(self):
+        self.screen.grid(rows=2, cols=7, helpers=False)
+        lines = self.screen.gridlines()
+        self.assertEqual(len(lines), 7)
+        self.assertEqual(lines[0].location(), (Location(0, 300), Location(800, 300)))
+        for i, line in enumerate(lines[1:], 1):
+            self.assertAlmostEqual(line.pos1().x(), 800 * i / 7)
+            self.assertEqual(line.pos2(), Location(line.pos1().x(), 600))
+        self.screen.grid(rows=3, cellsize=(250, 50), helpers=False)
+        self.assertEqual([line.pos1() for line in self.screen.gridlines()],
+                         [Location(0, 200), Location(0, 400), Location(250, 0),
+                          Location(500, 0), Location(750, 0)])
+
+    def test_grid_toggle_remembers_visibility_and_empty_grid(self):
+        self.screen.grid(rows=2, cols=2)
+        items = self.screen.gridlines() + tuple(self.screen._helpers)
+        for expected in (False, True, False):
+            self.screen.toggle_grid()
+            self.assertTrue(all(item.visible() == expected for item in items))
+        self.screen.grid(rows=1, cols=1)
+        self.screen.toggle_grid()
+        self.screen.toggle_grid()
+        self.assertEqual(self.screen.gridlines(), ())
+        self.screen.reset()
+        self.screen.toggle_grid()
+        self.assertTrue(self.screen.gridlines())
+        self.assertTrue(all(line.visible() for line in self.screen.gridlines()))
+
+    def test_invalid_grid_preserves_previous_grid(self):
+        self.screen.grid(rows=2, cols=2, helpers=False)
+        original = self.screen.gridlines()
+        for options in (dict(rows=0), dict(cols=-1), dict(rows=601), dict(cols=801),
+                        dict(cellsize=(1,)), dict(cellsize=(0.5, 20)),
+                        dict(cellsize=(0, 20)), dict(cellsize=(25, None)),
+                        dict(cellsize=(float('inf'), 20))):
+            with self.subTest(options=options):
+                self.assertRaises(InvalidArgumentError, self.screen.grid, **options)
+                self.assertEqual(self.screen.gridlines(), original)
 
     def test_grid_is_screen_decoration_not_user_object(self):
         rect = Rectangle(self.screen, 10, 10, 20, 20)
