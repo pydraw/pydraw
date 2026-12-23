@@ -34,6 +34,7 @@ SUITES = {
         'render_test',
         'runtime_test',
         'sleep_test',
+        'tk_dialog_test',
     ),
     'gui': (
         'algorithms_test',
