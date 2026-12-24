@@ -1832,6 +1832,7 @@ _COLOR_TABLE = {
     'lightyellow2': (238, 238, 209),
     'lightyellow3': (205, 205, 180),
     'lightyellow4': (139, 139, 122),
+    'lime': (0, 255, 0),
     'limegreen': (50, 205, 50),
     'linen': (250, 240, 230),
     'magenta': (255, 0, 255),
@@ -3436,8 +3437,16 @@ INPUT_TYPES = [
     'keypress',
 ]
 
-# These callbacks are dispatched by Network, independently of the backend.
-NETWORK_HANDLERS = ('playerjoin', 'playerquit', 'networkevent')
+_HANDLER_NAMES = set(INPUT_TYPES)
+
+
+def register_handler_names(*names: str) -> None:
+    """Let listen() and scene() discover callbacks dispatched by an extension.
+
+    Register names before the screen inspects the game or Scene. Only built-in
+    input names are forwarded to the platform backend.
+    """
+    _HANDLER_NAMES.update(name.lower() for name in names)
 
 
 def _default_runtime():
@@ -3943,7 +3952,7 @@ class Screen:
         self.reset()
 
         for (name, function) in inspect.getmembers(scene, predicate=inspect.ismethod):
-            if name.lower() not in INPUT_TYPES and name.lower() not in NETWORK_HANDLERS:
+            if name.lower() not in _HANDLER_NAMES:
                 continue
 
             self.registry[name.lower()] = function
@@ -4221,7 +4230,7 @@ class Screen:
         frm = inspect.stack()[1]
         mod = inspect.getmodule(frm[0])
         for (name, function) in inspect.getmembers(mod, inspect.isfunction):
-            if name.lower() not in INPUT_TYPES and name.lower() not in NETWORK_HANDLERS:
+            if name.lower() not in _HANDLER_NAMES:
                 continue
 
             self.registry[name.lower()] = function

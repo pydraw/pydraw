@@ -8,7 +8,9 @@ Run the complete suite from the repository root:
 
 The runner separates the suite by purpose:
 
-- `headless`: value objects and deterministic timing logic; no Tk window.
+- `headless` covers value objects, timing, backend contracts and networking
+  without opening a Tk window. Network tests need permission to bind local
+  sockets and start the dedicated server in a subprocess.
 - `gui`: API contracts exercised against a real Tk canvas.
 - `e2e`: complete user workflows from Tk events through pydraw state and
   rendered canvas output.
@@ -17,6 +19,7 @@ Pass a category or module name to run a smaller set:
 
 ```sh
 ./venv/bin/python tests/run_tests.py headless
+./venv/bin/python tests/run_tests.py network
 ./venv/bin/python tests/run_tests.py gui
 ./venv/bin/python tests/run_tests.py e2e
 ./venv/bin/python tests/run_tests.py line text -v

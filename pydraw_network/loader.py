@@ -9,6 +9,9 @@ import types
 
 from pydraw.errors import PydrawError
 
+from .protocol import DEFAULT_PORT
+from .server import serve
+
 
 CLIENT_ONLY = ('Screen', 'Network')
 
@@ -216,9 +219,6 @@ def _check_reachable(room_class, class_name, namespace, tree, origin, client) ->
 
 def _main(argv) -> None:
     """`python -m pydraw.network module:RoomClass [port]`."""
-    # Delay the circular import until the public module is complete.
-    from pydraw.network import DEFAULT_PORT, serve
-
     if not argv:
         print('usage: python -m pydraw.network module:RoomClass [port]')
         return

@@ -20,19 +20,29 @@ import tempfile
 import textwrap
 import threading
 import time
-import tkinter as tk
 import types
 import unittest
+from unittest.mock import patch
 
 import pydraw.network
-import pydraw._network.protocol as network_protocol
-import pydraw.screen
-from pydraw import Color, Location
+import pydraw_network
+import pydraw_network.protocol as network_protocol
+from pydraw import Color, Location, Scene, Screen
+from pydraw.backends.recording import RecordingBackend
 from pydraw.errors import InvalidArgumentError, PydrawError
-from pydraw.network import (CONNECTION_TIMEOUT, HEADER, MAX_BACKLOG, MAX_CATCHUP,
-                            RESYNC_COOLDOWN, TICK_RATE, VERIFY,
-                            Network, Room, _Connection, _Server,
-                            _client_boundary, _load_room, action, event)
+from pydraw.events import InputEvent
+from pydraw.network import Network, Room, action, event
+from pydraw.runtime import BackendTerminated
+from pydraw_network.client import OWN_RATE
+from pydraw_network.entities import _Entity, _Mine, _State
+from pydraw_network.interpolation import CLOCK_WINDOW, _Interpolation
+from pydraw_network.loader import _client_boundary, _load_room
+from pydraw_network.protocol import (
+    CONNECTION_TIMEOUT, HEADER, MAX_BACKLOG, RESYNC_COOLDOWN, _Connection,
+    _FramedMessage, _encode,
+)
+from pydraw_network.room import TICK_RATE
+from pydraw_network.server import MAX_CATCHUP, VERIFY, _Server, _canonical, _unsendable
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(TESTS_DIR)
@@ -682,7 +692,7 @@ class OwnerResetTest(unittest.TestCase):
         self.assertEqual(dict(self.server._owner[owner.id]),
                          {'x': 2, 'y': 3, 'a': 90})
         self.assertEqual(self.remote()['x'], 2)
-        self.assertEqual(len(watcher._history[owner.id]), 1)
+        self.assertEqual(len(watcher._interpolation._history[owner.id]), 1)
 
 
 class InterceptionTest(unittest.TestCase):
@@ -1588,17 +1598,10 @@ class SmoothingTest(unittest.TestCase):
         """A Network with no socket -- we drive its state directly."""
 
         def __init__(self):
-            self.state = pydraw.network._State()
+            self.state = _State()
             self._owner, self._server = {}, {}
             self._conn, self._screen = None, None
-            self._smooth, self._smooth_angles = (), ()
-            self._history, self._blend = {}, {}
-            self._pending_pose_samples = None
-            self._rebasing = set()
-            self._server_clock_offset = None
-            self._clock_window_min = None
-            self._clock_window_started = None
-            self._interpolation_delay = 0.1
+            self._interpolation = _Interpolation(30)
             self.id, self.players = 1, [1, 2]
 
     def setUp(self):
@@ -1606,11 +1609,11 @@ class SmoothingTest(unittest.TestCase):
         self.net.smooth('x', 'y')
 
     def entity(self, pid=2):
-        return pydraw.network._Entity(self.net, pid)
+        return _Entity(self.net, pid)
 
     def arrive(self, slice_, at):
         """Stand in for a server-timestamped snapshot."""
-        self.net._remember(2, slice_, at)
+        self.net._interpolation._remember(2, slice_, at)
         self.net._owner[2] = slice_
 
     def test_a_player_is_drawn_between_its_last_two_poses(self):
@@ -1620,7 +1623,7 @@ class SmoothingTest(unittest.TestCase):
         self.arrive({'x': 0, 'y': 0}, now - 0.15)
         self.arrive({'x': 100, 'y': 200}, now - 0.05)
 
-        self.net._blend_others()
+        self.net._interpolation._blend_others()
         entity = self.entity()
         self.assertGreater(entity['x'], 0)
         self.assertLess(entity['x'], 100)
@@ -1632,7 +1635,7 @@ class SmoothingTest(unittest.TestCase):
         self.arrive({'x': 0, 'y': 0}, old)
         self.arrive({'x': 100, 'y': 100}, old + 0.1)
 
-        self.net._blend_others()
+        self.net._interpolation._blend_others()
         self.assertEqual(self.entity()['x'], 100)
 
     def test_angles_take_the_short_path_across_zero(self):
@@ -1641,7 +1644,7 @@ class SmoothingTest(unittest.TestCase):
         self.arrive({'a': 350}, now - 0.15)
         self.arrive({'a': 10}, now - 0.05)
 
-        self.net._blend_others()
+        self.net._interpolation._blend_others()
         angle = self.entity()['a']
         self.assertTrue(angle > 350 or angle < 10)
 
@@ -1651,7 +1654,7 @@ class SmoothingTest(unittest.TestCase):
         self.arrive({'a': 10}, now - 0.15)
         self.arrive({'a': 350}, now - 0.05)
 
-        self.net._blend_others()
+        self.net._interpolation._blend_others()
         angle = self.entity()['a']
         self.assertTrue(angle > 350 or angle < 10)
 
@@ -1663,7 +1666,7 @@ class SmoothingTest(unittest.TestCase):
         self.arrive({'x': 100, 'hp': 80}, now - 0.05)
         self.net._server[2] = {'hp': 80}
 
-        self.net._blend_others()
+        self.net._interpolation._blend_others()
         self.assertEqual(self.entity()['hp'], 80)     # snapped, not blended
         self.assertLess(self.entity()['x'], 100)      # position still blended
 
@@ -1671,90 +1674,90 @@ class SmoothingTest(unittest.TestCase):
         now = time.perf_counter()
         self.arrive({'x': 0, 'y': 0, 'a': 350}, now - 0.2)
         self.arrive({'x': 100, 'y': 0, 'a': 10}, now - 0.1)
-        self.net._blend_others()
+        self.net._interpolation._blend_others()
 
         self.assertEqual(self.entity()['a'], 10)      # angles are not blended
         self.net._owner[1] = {'x': 42}
-        self.assertEqual(pydraw.network._Mine(self.net, 1)['x'], 42)
+        self.assertEqual(_Mine(self.net, 1)['x'], 42)
 
     def test_clearing_one_players_smoothing_snaps_to_the_latest_pose(self):
         now = time.perf_counter()
         self.arrive({'x': 0, 'y': 0}, now - 0.15)
         self.arrive({'x': 100, 'y': 200}, now - 0.05)
-        self.net._blend_others()
+        self.net._interpolation._blend_others()
         self.assertLess(self.entity()['x'], 100)
 
         self.net.clear_smoothing(2)
 
         self.assertEqual(self.entity()['x'], 100)
-        self.assertNotIn(2, self.net._history)
-        self.assertNotIn(2, self.net._blend)
+        self.assertNotIn(2, self.net._interpolation._history)
+        self.assertNotIn(2, self.net._interpolation.blend)
 
     def test_clearing_all_smoothing_discards_every_timeline(self):
         now = time.perf_counter()
         self.arrive({'x': 10}, now)
-        self.net._history[3] = [(now, {'x': 30})]
-        self.net._blend = {2: {'x': 10}, 3: {'x': 30}}
+        self.net._interpolation._history[3] = [(now, {'x': 30})]
+        self.net._interpolation.blend = {2: {'x': 10}, 3: {'x': 30}}
 
         self.net.clear_smoothing()
 
-        self.assertEqual(self.net._history, {})
-        self.assertEqual(self.net._blend, {})
+        self.assertEqual(self.net._interpolation._history, {})
+        self.assertEqual(self.net._interpolation.blend, {})
 
     def test_clearing_during_dispatch_drops_the_pending_old_pose(self):
         now = time.perf_counter()
-        self.net._pending_pose_samples = {
+        self.net._interpolation._pending_pose_samples = {
             (7, 2): (2, {'x': 100}, now),
             (7, 3): (3, {'x': 300}, now),
         }
 
         self.net.clear_smoothing(2)
-        self.net._commit_pose_samples()
-        self.net._pending_pose_samples = None
+        self.net._interpolation._commit_pose_samples()
+        self.net._interpolation._pending_pose_samples = None
 
-        self.assertNotIn(2, self.net._history)
-        self.assertEqual(self.net._history[3][-1][1]['x'], 300)
+        self.assertNotIn(2, self.net._interpolation._history)
+        self.assertEqual(self.net._interpolation._history[3][-1][1]['x'], 300)
 
     def test_only_the_final_pose_in_one_server_frame_advances_history(self):
         """An event barrier may preserve two raw poses, but not two samples."""
         now = time.perf_counter()
-        self.net._pending_pose_samples = {}
+        self.net._interpolation._pending_pose_samples = {}
         for x in (10, 20):
-            message = pydraw.network._FramedMessage(
+            message = _FramedMessage(
                 {'t': 'set', 'key': 'player:2', 'value': {'x': x}},
                 frame_number=7, frame_time=now,
             )
             self.net._dispatch(message)
-        self.net._commit_pose_samples()
-        self.net._pending_pose_samples = None
+        self.net._interpolation._commit_pose_samples()
+        self.net._interpolation._pending_pose_samples = None
 
-        history = self.net._history[2]
+        history = self.net._interpolation._history[2]
         self.assertEqual(len(history), 1)
         self.assertEqual(history[0][1]['x'], 20)
         self.assertEqual(self.net._owner[2]['x'], 20)
 
     def test_distinct_server_frames_in_one_pump_remain_distinct_samples(self):
         now = time.perf_counter()
-        self.net._pending_pose_samples = {}
+        self.net._interpolation._pending_pose_samples = {}
         for frame, x in ((7, 10), (8, 20)):
-            self.net._dispatch(pydraw.network._FramedMessage(
+            self.net._dispatch(_FramedMessage(
                 {'t': 'set', 'key': 'player:2', 'value': {'x': x}},
                 frame_number=frame, frame_time=now + (frame - 7) / 30,
             ))
-        self.net._commit_pose_samples()
-        self.net._pending_pose_samples = None
+        self.net._interpolation._commit_pose_samples()
+        self.net._interpolation._pending_pose_samples = None
 
-        history = self.net._history[2]
+        history = self.net._interpolation._history[2]
         self.assertEqual([sample[1]['x'] for sample in history], [10, 20])
 
     def test_server_timeline_not_packet_arrival_spacing_drives_blend(self):
         """Bursty delivery cannot collapse a regularly timestamped path."""
         now = time.perf_counter()
-        self.net._interpolation_delay = 0.1
+        self.net._interpolation.delay = 0.1
         self.arrive({'x': 0}, now - 0.15)
         self.arrive({'x': 100}, now - 0.05)
 
-        self.net._blend_others()
+        self.net._interpolation._blend_others()
         self.assertAlmostEqual(self.entity()['x'], 50, delta=1)
 
     def test_naming_more_fields_adds_to_the_list(self):
@@ -1764,17 +1767,17 @@ class SmoothingTest(unittest.TestCase):
         net.smooth('y')
         net.smooth_angle('a')
 
-        self.assertEqual(net._smooth, ('x', 'y'))
-        self.assertEqual(net._smooth_angles, ('a',))
+        self.assertEqual(net._interpolation._smooth, ('x', 'y'))
+        self.assertEqual(net._interpolation._smooth_angles, ('a',))
 
     def test_naming_the_same_field_twice_changes_nothing(self):
         self.net.smooth('x', 'y')
-        self.net._remember(2, {'x': 1}, time.perf_counter())
+        self.net._interpolation._remember(2, {'x': 1}, time.perf_counter())
 
         self.net.smooth('x')                    # already smoothed
 
-        self.assertEqual(self.net._smooth, ('x', 'y'))
-        self.assertIn(2, self.net._history)     # the timeline survives
+        self.assertEqual(self.net._interpolation._smooth, ('x', 'y'))
+        self.assertIn(2, self.net._interpolation._history)     # the timeline survives
 
     def test_a_field_cannot_be_both_a_number_and_an_angle(self):
         self.net.smooth('a')
@@ -1793,24 +1796,24 @@ class SmoothingTest(unittest.TestCase):
         with self.assertRaises(InvalidArgumentError):
             net.smooth('a', 'y')            # 'y' is fine, 'a' is not
 
-        self.assertEqual(net._smooth, ('x',))
-        self.assertEqual(net._smooth_angles, ('a',))
+        self.assertEqual(net._interpolation._smooth, ('x',))
+        self.assertEqual(net._interpolation._smooth_angles, ('a',))
 
     def test_a_pose_with_no_server_time_is_dropped(self):
         """Our clock and the server's have no relation, so a guess is worse."""
         self.net.smooth('x')
-        self.net._pending_pose_samples = {}
-        self.net._stage_pose(2, {'x': 1}, None, 7)
-        self.net._commit_pose_samples()
+        self.net._interpolation._pending_pose_samples = {}
+        self.net._interpolation.stage(2, {'x': 1}, None, 7)
+        self.net._interpolation._commit_pose_samples()
 
-        self.assertNotIn(2, self.net._history)
+        self.assertNotIn(2, self.net._interpolation._history)
 
     def test_off_by_default(self):
         plain = self.Fake()
         plain._owner[2] = {'x': 100}
-        self.assertEqual(pydraw.network._Entity(plain, 2)['x'], 100)
-        self.assertEqual(plain._smooth, ())
-        self.assertEqual(plain._smooth_angles, ())
+        self.assertEqual(_Entity(plain, 2)['x'], 100)
+        self.assertEqual(plain._interpolation._smooth, ())
+        self.assertEqual(plain._interpolation._smooth_angles, ())
 
 
 class ServerClockTest(unittest.TestCase):
@@ -1828,7 +1831,7 @@ class ServerClockTest(unittest.TestCase):
         Play for `seconds`, with this machine's clock gaining `drift` a second on
         the server's. Returns what the client believes the offset is.
         """
-        started = self.net._clock_window_started or 0.0
+        started = self.net._interpolation._clock_window_started or 0.0
         step = 1 / rate
         elapsed = 0.0
         while elapsed < seconds:
@@ -1838,16 +1841,16 @@ class ServerClockTest(unittest.TestCase):
             # instant carries a smaller stamp -- which makes our subtraction look
             # like a longer and longer trip.
             there = here - latency - elapsed * drift
-            self.net._observe_server_clock(there, here)
-        return self.net._server_clock_offset
+            self.net._interpolation._observe_server_clock(there, here)
+        return self.net._interpolation._server_clock_offset
 
     def test_the_least_delayed_sample_wins_inside_a_window(self):
         """A slow packet says nothing about the clocks -- only about the wire."""
-        self.net._observe_server_clock(100.000, 100.005)     # 5ms trip
-        self.net._observe_server_clock(100.050, 100.090)     # 40ms: congestion
-        self.net._observe_server_clock(100.100, 100.107)     # 7ms
+        self.net._interpolation._observe_server_clock(100.000, 100.005)     # 5ms trip
+        self.net._interpolation._observe_server_clock(100.050, 100.090)     # 40ms: congestion
+        self.net._interpolation._observe_server_clock(100.100, 100.107)     # 7ms
 
-        self.assertAlmostEqual(self.net._server_clock_offset, 0.005, places=6)
+        self.assertAlmostEqual(self.net._interpolation._server_clock_offset, 0.005, places=6)
 
     def test_the_estimate_can_rise_again_when_this_clock_runs_fast(self):
         """
@@ -1858,7 +1861,7 @@ class ServerClockTest(unittest.TestCase):
         """
         drift = 50e-6                       # 50ppm: an ordinary crystal
         self.observe(seconds=1.0, drift=drift)
-        opening = self.net._server_clock_offset
+        opening = self.net._interpolation._server_clock_offset
 
         after_an_hour = self.observe(seconds=3600, drift=drift)
 
@@ -1872,22 +1875,22 @@ class ServerClockTest(unittest.TestCase):
         self.observe(seconds=600, drift=drift)
 
         truth = 0.005 + 600 * drift
-        behind = truth - self.net._server_clock_offset
+        behind = truth - self.net._interpolation._server_clock_offset
         self.assertGreaterEqual(behind, 0)
-        self.assertLess(behind, 2 * pydraw.network.CLOCK_WINDOW * drift)
+        self.assertLess(behind, 2 * CLOCK_WINDOW * drift)
 
     def test_a_clock_that_runs_slow_is_still_followed_at_once(self):
         """This direction always worked: every sample beats the one before it."""
         self.observe(seconds=60, drift=-50e-6)
 
-        self.assertAlmostEqual(self.net._server_clock_offset,
+        self.assertAlmostEqual(self.net._interpolation._server_clock_offset,
                                0.005 - 60 * 50e-6, delta=0.001)
 
     def test_a_stamp_that_is_not_a_number_is_ignored(self):
         for bad in (None, 'soon', True, [1]):
             with self.subTest(sent_at=bad):
-                self.net._observe_server_clock(bad, 100.0)
-        self.assertIsNone(self.net._server_clock_offset)
+                self.net._interpolation._observe_server_clock(bad, 100.0)
+        self.assertIsNone(self.net._interpolation._server_clock_offset)
 
 
 class RebaseTest(unittest.TestCase):
@@ -1900,14 +1903,14 @@ class RebaseTest(unittest.TestCase):
     def setUp(self):
         self.net = SmoothingTest.Fake()
         self.net.smooth('x')
-        self.net._interpolation_delay = 0.15
-        self.net._server_clock_offset = 0.0
+        self.net._interpolation.delay = 0.15
+        self.net._interpolation._server_clock_offset = 0.0
 
     def entity(self, pid=2):
-        return pydraw.network._Entity(self.net, pid)
+        return _Entity(self.net, pid)
 
     def arrive(self, x, at):
-        self.net._remember(2, {'x': x}, at)
+        self.net._interpolation._remember(2, {'x': x}, at)
         self.net._owner[2] = {'x': x}
 
     def test_the_next_pose_starts_the_timeline_at_the_render_cursor(self):
@@ -1916,12 +1919,12 @@ class RebaseTest(unittest.TestCase):
         self.arrive(20, now - 0.15)
 
         self.net.clear_smoothing(2)
-        self.assertNotIn(2, self.net._history)
+        self.assertNotIn(2, self.net._interpolation._history)
         self.arrive(500, now)               # the respawn, one packet later
 
-        (sample_at, pose), = self.net._history[2]
+        (sample_at, pose), = self.net._interpolation._history[2]
         self.assertEqual(pose, {'x': 500})
-        self.assertAlmostEqual(sample_at, self.net._render_at(), delta=0.01)
+        self.assertAlmostEqual(sample_at, self.net._interpolation._render_at(), delta=0.01)
 
     def test_a_teleport_is_never_slid_across_the_world(self):
         """
@@ -1935,12 +1938,12 @@ class RebaseTest(unittest.TestCase):
         self.arrive(20, now - 0.15)
 
         self.net.clear_smoothing(2)         # net._owner[2] is still the old pose
-        self.net._blend_others()
+        self.net._interpolation._blend_others()
         self.assertEqual(self.entity()['x'], 20)      # the last real pose, exactly
 
         self.arrive(500, now)
         for _ in range(4):
-            self.net._blend_others()
+            self.net._interpolation._blend_others()
             self.assertEqual(self.entity()['x'], 500)  # at the spawn, never between
 
     def test_the_player_moves_off_the_teleport_instead_of_standing_still(self):
@@ -1950,10 +1953,10 @@ class RebaseTest(unittest.TestCase):
         self.arrive(500, now - 0.001)
         self.arrive(520, now)               # moving again, 20 units on
 
-        self.net._blend_others()
+        self.net._interpolation._blend_others()
         first = self.entity()['x']
         time.sleep(0.03)
-        self.net._blend_others()
+        self.net._interpolation._blend_others()
         second = self.entity()['x']
 
         self.assertGreater(second, first)   # before the fix: pinned at 500
@@ -1963,7 +1966,7 @@ class RebaseTest(unittest.TestCase):
         self.net.players = [1, 2, 3]
         self.net.clear_smoothing()
 
-        self.assertEqual(self.net._rebasing, {2, 3})
+        self.assertEqual(self.net._interpolation._rebasing, {2, 3})
 
     def test_changing_the_smoothed_fields_rebases_rather_than_freezes(self):
         """
@@ -1976,33 +1979,33 @@ class RebaseTest(unittest.TestCase):
 
         self.net.smooth('x', 'y')
 
-        self.assertEqual(self.net._history, {})
-        self.assertEqual(self.net._rebasing, {2, 3})
+        self.assertEqual(self.net._interpolation._history, {})
+        self.assertEqual(self.net._interpolation._rebasing, {2, 3})
 
     def test_changing_the_smoothed_angles_rebases_too(self):
         self.net.players = [1, 2]
         self.net.smooth_angle('a')
 
-        self.assertEqual(self.net._rebasing, {2})
+        self.assertEqual(self.net._interpolation._rebasing, {2})
 
     def test_a_rebase_before_the_server_clock_is_known_uses_the_sample(self):
         """Two clocks in one timeline is worse than no head start."""
-        self.net._server_clock_offset = None
+        self.net._interpolation._server_clock_offset = None
         self.net.clear_smoothing(2)
 
-        self.net._remember(2, {'x': 1}, 12345.0)
+        self.net._interpolation._remember(2, {'x': 1}, 12345.0)
 
-        self.assertEqual(self.net._history[2][0][0], 12345.0)
+        self.assertEqual(self.net._interpolation._history[2][0][0], 12345.0)
 
     def test_a_player_who_leaves_takes_their_pending_rebase_with_them(self):
         """A rebase waits for a pose. Somebody who has gone will not send one."""
         self.net._screen = FakeScreen()
         self.net.clear_smoothing(2)
-        self.assertIn(2, self.net._rebasing)
+        self.assertIn(2, self.net._interpolation._rebasing)
 
         self.net._dispatch({'t': 'leave', 'id': 2})
 
-        self.assertNotIn(2, self.net._rebasing)
+        self.assertNotIn(2, self.net._interpolation._rebasing)
 
 
 class EntityReadTest(unittest.TestCase):
@@ -2017,10 +2020,10 @@ class EntityReadTest(unittest.TestCase):
         self.net.smooth('x')
         self.net._owner[2] = {'x': 100, 'y': 5, 'hp': 999, 'name': 'ada'}
         self.net._server[2] = {'hp': 80, 'score': 3}
-        self.net._blend[2] = {'x': 97.5, 'hp': 91.2}
+        self.net._interpolation.blend[2] = {'x': 97.5, 'hp': 91.2}
 
     def entity(self, pid=2):
-        return pydraw.network._Entity(self.net, pid)
+        return _Entity(self.net, pid)
 
     def test_one_field_reads_the_same_as_the_whole_player(self):
         entity, merged = self.entity(), self.entity()._merged()
@@ -2063,7 +2066,7 @@ class EntityReadTest(unittest.TestCase):
     def test_your_own_write_reads_back_in_the_same_frame(self):
         """net.mine['x'] = net.mine['x'] + 4 runs every frame in every game."""
         self.net._owner[1] = {'x': 10}
-        mine = pydraw.network._Mine(self.net, 1)
+        mine = _Mine(self.net, 1)
 
         mine['x'] = mine['x'] + 4
 
@@ -2151,7 +2154,7 @@ class FramingTest(unittest.TestCase):
             for i in range(1, 8)
         ]
         for message in messages:
-            self.sender.queue_body(pydraw.network._encode(message))
+            self.sender.queue_body(_encode(message))
         self.sender.send_queued()
 
         arrived = self.receiver.poll()
@@ -2171,7 +2174,7 @@ class FramingTest(unittest.TestCase):
             {'t': 'set', 'key': 'player:2', 'value': {'x': 2}},
         ]
         for message in messages:
-            self.sender.queue_body(pydraw.network._encode(message))
+            self.sender.queue_body(_encode(message))
         self.sender.send_queued(sent_at=1234.5)
 
         arrived = self.receiver.poll()
@@ -2185,7 +2188,7 @@ class FramingTest(unittest.TestCase):
 
     def test_state_coalescing_stops_at_an_event_barrier(self):
         def queue(message, key=None):
-            self.sender.queue_body(pydraw.network._encode(message), key)
+            self.sender.queue_body(_encode(message), key)
 
         state_key = ('state', 'player:2')
         queue({'t': 'set', 'key': 'player:2', 'value': {'x': 1}}, state_key)
@@ -2265,6 +2268,7 @@ class FramingTest(unittest.TestCase):
     def test_a_nonsense_length_is_refused_rather_than_waited_on(self):
         """A stream out of step must fail loudly, not block for ever."""
         conn = _Connection(socket.socket())
+        self.addCleanup(conn.close)
         conn._buffer = (1).to_bytes(4, 'big') + (1 << 30).to_bytes(4, 'big') + b'junk'
         with self.assertRaises(ConnectionError) as caught:
             conn._collect()
@@ -2543,19 +2547,19 @@ class InterpolationDelayTest(unittest.TestCase):
         return network
 
     def test_an_unbatched_room_follows_the_clients_own_rate(self):
-        for rate, cadence in ((60, 60), (10, 10), (None, pydraw.network.OWN_RATE)):
+        for rate, cadence in ((60, 60), (10, 10), (None, OWN_RATE)):
             with self.subTest(rate=rate):
                 network = self.join(Room(), rate=rate)
-                self.assertAlmostEqual(network._interpolation_delay, 3 / cadence)
+                self.assertAlmostEqual(network._interpolation.delay, 3 / cadence)
 
     def test_a_batched_room_caps_the_rate_it_can_deliver(self):
         """Sending at 60 through a room that replicates at 30 arrives at 30."""
         network = self.join(self.Batched(), rate=60)
-        self.assertAlmostEqual(network._interpolation_delay, 3 / 30)
+        self.assertAlmostEqual(network._interpolation.delay, 3 / 30)
 
     def test_a_slow_client_is_slower_than_the_room_it_joins(self):
         network = self.join(self.Batched(), rate=10)
-        self.assertAlmostEqual(network._interpolation_delay, 3 / 10)
+        self.assertAlmostEqual(network._interpolation.delay, 3 / 10)
 
 
 class ReplicationBatchTest(unittest.TestCase):
@@ -2626,7 +2630,7 @@ class ReplicationBatchTest(unittest.TestCase):
 
     def test_room_cadence_sets_three_snapshot_interpolation_delay(self):
         _, network = self.join()
-        self.assertAlmostEqual(network._interpolation_delay, 3 / 30)
+        self.assertAlmostEqual(network._interpolation.delay, 3 / 30)
 
     def test_event_barriers_do_not_collapse_remote_motion(self):
         mover_screen, mover = self.join()
@@ -2645,7 +2649,7 @@ class ReplicationBatchTest(unittest.TestCase):
                 mover.send('wave', frame=frame)
             watcher_screen.update()
 
-            history = watcher._history.get(mover.id, ())
+            history = watcher._interpolation._history.get(mover.id, ())
             snapshot_times.update(sample_at for sample_at, _ in history)
             if time.perf_counter() - started > 0.25:
                 other = next(
@@ -2829,7 +2833,7 @@ class ValueSerializationTest(unittest.TestCase):
                 self._screen = object()
 
         with self.assertRaises(TypeError) as caught:
-            pydraw.network._encode({'t': 'set', 'value': FakeSprite()})
+            _encode({'t': 'set', 'value': FakeSprite()})
         self.assertIn('belongs to the screen', str(caught.exception))
 
     def test_room_state_may_hold_one(self):
@@ -2837,10 +2841,10 @@ class ValueSerializationTest(unittest.TestCase):
         _canonical decides whether a key can be sent at all, so it has to see the
         same values the wire does -- or the room is told off for a good color.
         """
-        self.assertIsNotNone(pydraw.network._canonical({'color': Color('red')}))
-        self.assertIsNone(pydraw.network._unsendable(Color('red')))
-        self.assertIsNone(pydraw.network._unsendable({'at': Location(1, 2)}))
-        self.assertIsNotNone(pydraw.network._unsendable({1, 2, 3}))
+        self.assertIsNotNone(_canonical({'color': Color('red')}))
+        self.assertIsNone(_unsendable(Color('red')))
+        self.assertIsNone(_unsendable({'at': Location(1, 2)}))
+        self.assertIsNotNone(_unsendable({1, 2, 3}))
 
     def test_a_color_replicates_through_a_running_room(self):
         """End to end: room state on the server, a Color on the client."""
@@ -3048,7 +3052,7 @@ class ReadOnlyStateTest(unittest.TestCase):
     """
 
     def setUp(self):
-        self.state = pydraw.network._State()
+        self.state = _State()
         self.state._assign('score', 7)
 
     def assert_refused(self, description, change):
@@ -3128,87 +3132,109 @@ class ReadOnlyStateTest(unittest.TestCase):
             server.stop()
 
 
-class FrameHookErrorTest(unittest.TestCase):
-    """
-    Screen.update() used to run the frame hooks inside the try that catches a
-    closing window. Network handlers are dispatched from a hook, so a typo in a
-    student's networkevent() read as 'the window shut' -- printing 'Terminated.',
-    calling exit(0), and discarding the traceback.
-
-    These drive Screen.update() against a stand-in, so they need no window.
-    """
-
-    class Canvas:
-        def __init__(self, error=None):
-            self.error = error
-            self.updated = 0
-
-        def update(self):
-            self.updated += 1
-            if self.error is not None:
-                raise self.error
-
-    def screen(self, *hooks, canvas_error=None):
-        stub = types.SimpleNamespace()
-        stub._frame_hooks = list(hooks)
-        stub._canvas = self.Canvas(canvas_error)
-        return stub
-
-    def update(self, stub):
-        """Run the real Screen.update() against the stand-in."""
-        return pydraw.screen.Screen.update(stub)
+class NetworkIntegrationTest(unittest.TestCase):
+    """Exercise the public entry point and the real 3.0 frame lifecycle."""
 
     def setUp(self):
-        self.was_terminating = pydraw.screen.Screen._TERMINATING
-        pydraw.screen.Screen._TERMINATING = False
+        with patch('pydraw.screen._create_screen_backend',
+                   side_effect=lambda config, default: RecordingBackend(config)):
+            self.screen = Screen()
+        self.backend = self.screen._backend
 
-    def tearDown(self):
-        pydraw.screen.Screen._TERMINATING = self.was_terminating
+    def test_entry_points_share_the_same_api(self):
+        exports = ['Network', 'Room', 'Player', 'action', 'event', 'serve']
+        self.assertEqual(pydraw.network.__all__, exports)
+        for name in exports:
+            self.assertIs(getattr(pydraw.network, name), getattr(pydraw_network, name))
+
+    def test_real_screen_drives_a_hosted_room_and_receives_scene_events(self):
+        received = []
+
+        class Game(Scene):
+            def networkevent(self, name, data, sender):
+                received.append((name, data, sender))
+
+        self.screen.scene(Game())
+        port = free_port()
+        host = Network(self.screen, port=port, room=Room)
+        self.addCleanup(host.close)
+        peer_screen = FakeScreen()
+        peer = Network(peer_screen, port=port)
+        self.addCleanup(peer.close)
+        peer.mine['x'] = 12
+        peer.send('wave', color=Color('green'))
+        deadline = time.perf_counter() + 3
+        while not received and time.perf_counter() < deadline:
+            peer_screen.update()
+            self.screen.update()
+            time.sleep(1 / 120)
+
+        self.assertEqual(received, [('wave', {'color': Color('green')}, peer.id)])
+        self.assertEqual(dict(host.others())[peer.id]['x'], 12)
 
     def test_a_handler_bug_reaches_the_programmer(self):
         def broken():
-            raise AttributeError("'NoneType' object has no attribute 'moveto'")
+            raise AttributeError("invalid game object")
 
-        with self.assertRaises(AttributeError):
-            self.update(self.screen(broken))
+        self.screen.on_frame(broken)
+        with self.assertRaisesRegex(AttributeError, "invalid game object"):
+            self.screen.update()
+        self.assertFalse(self.screen._updating)
 
     def test_any_other_mistake_reaches_them_too(self):
         def broken():
             raise KeyError('shooter')
 
+        self.screen.on_frame(broken)
         with self.assertRaises(KeyError):
-            self.update(self.screen(broken))
+            self.screen.update()
 
-    def test_an_ordinary_frame_still_runs_every_hook_then_redraws(self):
+    def test_input_hooks_scene_and_presentation_run_in_order(self):
         order = []
-        stub = self.screen(lambda: order.append('first'),
-                           lambda: order.append('second'))
-        self.update(stub)
-        self.assertEqual(order, ['first', 'second'])
-        self.assertEqual(stub._canvas.updated, 1)
 
-    def test_a_closing_window_still_exits_before_any_hook_runs(self):
-        """
-        The ordering that makes the hoist safe. onclose() sets _TERMINATING before
-        it destroys the root, so a hook never meets a dead canvas.
-        """
+        class Game(Scene):
+            def keydown(self, key):
+                order.append('input')
+
+            def playerjoin(self, pid):
+                order.append(('join', pid))
+
+            def update(self):
+                order.append('scene')
+
+        with patch.object(self.backend, 'set_handlers') as handlers:
+            self.screen.scene(Game())
+        self.assertNotIn('playerjoin', handlers.call_args.args[0])
+        self.backend.events.append(InputEvent('keydown', None, None, 'a'))
+        self.screen.on_frame(lambda: self.screen.registry['playerjoin'](2))
+        self.screen.on_frame(lambda: order.append('second'))
+        with patch.object(self.backend, 'present', side_effect=lambda batch: order.append('present')):
+            self.screen.loop()
+        self.assertEqual(order, ['input', ('join', 2), 'second', 'scene', 'present'])
+
+    def test_a_closing_backend_exits_before_any_hook_runs(self):
         ran = []
-        pydraw.screen.Screen._TERMINATING = True
-        stub = self.screen(lambda: ran.append('hook'))
+        self.screen.on_frame(lambda: ran.append('hook'))
+        with patch.object(self.backend, 'poll_events', side_effect=BackendTerminated):
+            with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()):
+                self.screen.update()
+        self.assertEqual(ran, [])
 
+    def test_a_dying_backend_is_still_a_clean_shutdown(self):
         printed = io.StringIO()
-        with self.assertRaises(SystemExit), contextlib.redirect_stdout(printed):
-            self.update(stub)
-
-        self.assertEqual(ran, [], 'a hook ran after the window had gone')
+        with patch.object(self.backend, 'present', side_effect=BackendTerminated):
+            with self.assertRaises(SystemExit), contextlib.redirect_stdout(printed):
+                self.screen.update()
         self.assertIn('Terminated.', printed.getvalue())
 
-    def test_a_dying_canvas_is_still_a_clean_shutdown(self):
-        stub = self.screen(canvas_error=tk.TclError('invalid command name'))
-        printed = io.StringIO()
-        with self.assertRaises(SystemExit), contextlib.redirect_stdout(printed):
-            self.update(stub)
-        self.assertIn('Terminated.', printed.getvalue())
+    def test_listen_discovers_extension_handlers(self):
+        module = types.ModuleType('game')
+        module.playerjoin = lambda pid: None
+        module.playerquit = lambda pid: None
+        module.networkevent = lambda name, data, sender: None
+        with patch('pydraw.screen.inspect.getmodule', return_value=module):
+            self.screen.listen()
+        self.assertEqual(set(self.screen.registry), {'playerjoin', 'playerquit', 'networkevent'})
 
 
 class TickPacingTest(unittest.TestCase):

@@ -344,8 +344,10 @@ In a one-file game, the Room and anything it uses must appear above the first
 
 ## Technical overview
 
-`screen.update()` pumps the client connection. Local writes take effect immediately,
-and the latest complete owner state is sent at the configured `rate`.
+`screen.update()` pumps the client connection after input and before the active
+Scene updates. The same frame hook runs in `screen.loop()`. Local writes take
+effect immediately, and the latest complete owner state is sent at the
+configured `rate`.
 
 The server batches changes at `Room.replication_rate`. Repeated writes to the same
 state key collapse to the latest value, while events remain ordered. Snapshots
@@ -359,10 +361,32 @@ from stalling the Room.
 Physics, collision detection, lag compensation, persistence, matchmaking, and
 hostile-internet security remain game or application concerns.
 
+## Implementation guide
+
+Games import [`pydraw.network`](pydraw/network.py). That module forwards the
+six public names and the dedicated server command to [`pydraw_network`](pydraw_network/).
+Both packages currently ship together. Importing `pydraw` alone leaves the
+networking implementation unloaded.
+
+| Module | Responsibility |
+| --- | --- |
+| [client](pydraw_network/client.py) | Connect or host, publish local changes and dispatch incoming messages |
+| [entities](pydraw_network/entities.py) | Expose the shared world and merged player views |
+| [interpolation](pydraw_network/interpolation.py) | Align clocks and smooth remote movement |
+| [room](pydraw_network/room.py) | Define Room, Player, actions and event reviewers |
+| [server](pydraw_network/server.py) | Manage connections, run Room callbacks and replicate state |
+| [protocol](pydraw_network/protocol.py) | Frame, compress and queue messages |
+| [state](pydraw_network/state.py) | Track nested changes and enforce read-only containers |
+| [loader](pydraw_network/loader.py) | Load a Room without running the graphical client |
+
+The core provides frame hooks and handler discovery in [screen.py](pydraw/screen.py)
+and registers Color and Location with [serial.py](pydraw/serial.py). The extension
+registers its callbacks on import. Backends only receive platform input names.
+
 ## Examples
 
-- [`net_paint.py`](../examples/net_paint.py): events with no custom Room.
-- [`net_tag.py`](../examples/net_tag.py): player-owned state.
-- [`net_pong.py`](../examples/net_pong.py): server-owned state and actions.
-- [`net_ships.py`](../examples/net_ships.py): a trust-based multiplayer game.
-- [`net_ships_v2.py`](../examples/net_ships_v2.py): authoritative combat and spawns.
+- [`net_paint.py`](examples/net_paint.py): events with no custom Room.
+- [`net_tag.py`](examples/net_tag.py): player-owned state.
+- [`net_pong.py`](examples/net_pong.py): server-owned state and actions.
+- [`net_ships.py`](examples/net_ships.py): a trust-based multiplayer game.
+- [`net_ships_v2.py`](examples/net_ships_v2.py): authoritative combat and spawns.

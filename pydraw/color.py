@@ -719,6 +719,7 @@ _COLOR_TABLE = {
     'lightyellow2': (238, 238, 209),
     'lightyellow3': (205, 205, 180),
     'lightyellow4': (139, 139, 122),
+    'lime': (0, 255, 0),
     'limegreen': (50, 205, 50),
     'linen': (250, 240, 230),
     'magenta': (255, 0, 255),

@@ -24,6 +24,9 @@ class ColorTest(unittest.TestCase):
         self.assertEqual(color.rgb(), (255, 102, 255))
         self.assertEqual(color.hex(), '#f6f')
 
+    def test_lime_is_available_without_a_tk_color_lookup(self):
+        self.assertEqual(Color('lime'), Color('#00ff00'))
+
     def test_rgb_constructors_and_clone(self):
         positional = Color(12, 34, 56)
         tuple_form = Color((12, 34, 56))

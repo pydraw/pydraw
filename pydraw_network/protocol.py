@@ -9,6 +9,16 @@ import zlib
 from pydraw.serial import decode as _decode_values, encode as _encode_values
 
 
+DEFAULT_PORT = 5005
+HANDSHAKE_TIMEOUT = 5.0
+HEARTBEAT_INTERVAL = 5.0
+CONNECTION_TIMEOUT = 15.0
+RESYNC_COOLDOWN = 1.0   # least time between two snapshots for the same client
+
+# Wire prefixes distinguish owner and server player slices.
+OWNER_PREFIX = 'player:'
+SERVER_PREFIX = 'server:'
+
 # Frame: [sequence: 4][size: 4][compressed body].
 HEADER = 8
 MAX_FRAME = 64 << 20
