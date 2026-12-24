@@ -11,8 +11,9 @@ from pydraw.util import verify
 from .entities import _Entity, _Mine, _State
 from .interpolation import SMOOTH_SNAPSHOTS, _Interpolation
 from .protocol import (
-    CONNECTION_TIMEOUT, DEFAULT_PORT, HANDSHAKE_TIMEOUT, OWNER_PREFIX,
-    RESYNC_COOLDOWN, SERVER_PREFIX, _Connection, _check_game,
+    CONNECTION_TIMEOUT, DEFAULT_PORT, HANDSHAKE_TIMEOUT, RESYNC_COOLDOWN,
+    _Connection, _ProtocolError, _check_game, _read_snapshot, _ready,
+    _state_target, _version_error,
 )
 from .room import Room, _as_room
 from .server import _Server
@@ -242,6 +243,9 @@ class Network:
             conn.timeout(HANDSHAKE_TIMEOUT)
             hello = conn.read_until(lambda m: m.get('t') == 'hello')
 
+            error = _version_error(hello)
+            if error:
+                raise PydrawError(f'{error}.')
             game = hello.get('game')
             if game != self._game:
                 raise PydrawError(
@@ -267,7 +271,7 @@ class Network:
                 self._interpolation.delay = SMOOTH_SNAPSHOTS / cadence
 
             # Commit the handshake and trigger join().
-            conn.send({'t': 'ready'})
+            conn.send(_ready())
             # Leave events queued for the first frame, when listen() has run.
             while True:
                 message = conn.read_until(
@@ -351,7 +355,11 @@ class Network:
         if smoothing:
             self._interpolation.begin_frame(arrived)
         for message in arrived:
-            self._dispatch(message)
+            try:
+                self._dispatch(message)
+            except _ProtocolError as error:
+                self._disconnect(f'invalid server update ({error})')
+                return
             if self._conn is None:  # a game callback closed the connection
                 return
         if smoothing:
@@ -387,11 +395,13 @@ class Network:
             self._send({'t': 'pong'})
         elif kind == 'error':
             print(f"Network: {message['message']}", flush=True)
-        elif kind == 'set':
-            self._apply(message['key'], message['value'], frame_at, frame_number,
-                        reset=bool(message.get('reset')))
-        elif kind == 'del':
-            self._remove(message['key'])
+        elif kind in ('set', 'del'):
+            scope, target = _state_target(message)
+            if kind == 'del':
+                self.state._remove(target)
+            else:
+                self._apply(scope, target, message['value'], frame_at, frame_number,
+                            reset=message.get('reset', False))
         elif kind == 'snapshot':
             self._snapshot(message, frame_at, frame_number)
         elif kind == 'reset':
@@ -426,43 +436,35 @@ class Network:
 
     def _snapshot(self, message: dict, frame_at=None, frame_number=None) -> None:
         """Replace replicated state, preserving the local owner slice."""
-        state = message['state']
-        if 'players' in message:
-            self.players = list(message['players'])
-
-        for key in list(self.state):
-            if key not in state:
-                self.state._remove(key)
-        for pid in list(self._owner):
-            if pid != self.id and f'{OWNER_PREFIX}{pid}' not in state:
+        world, owners, server, self.players = _read_snapshot(message)
+        for key in self.state.keys() - world.keys():
+            self.state._remove(key)
+        for pid in self._owner.keys() - owners.keys():
+            if pid != self.id:
                 self._owner.pop(pid)
                 self._interpolation.forget(pid)
-        for pid in list(self._server):
-            if f'{SERVER_PREFIX}{pid}' not in state:
-                self._server.pop(pid)
+        for pid in self._server.keys() - server.keys():
+            self._server.pop(pid)
 
-        for key, value in state.items():
-            self._apply(key, value, frame_at, frame_number)
-
+        for scope, values in (('world', world), ('owner', owners), ('server', server)):
+            for target, value in values.items():
+                self._apply(scope, target, value, frame_at, frame_number)
         self._resyncing = False
 
-    def _apply(self, key: str, value, frame_at=None, frame_number=None,
+    def _apply(self, scope, target, value, frame_at=None, frame_number=None,
                reset: bool = False) -> None:
-        if key.startswith(OWNER_PREFIX):
-            pid = int(key[len(OWNER_PREFIX):])
-            # Never overwrite the locally authored owner slice.
-            if pid != self.id:
-                if reset:
-                    self.clear_smoothing(pid)
-                value = _readonly(value, _Entity._REFUSAL)
-                if self._interpolation.enabled:
-                    self._interpolation.stage(pid, value, frame_at, frame_number)
-                self._owner[pid] = value
-        elif key.startswith(SERVER_PREFIX):
-            self._server[int(key[len(SERVER_PREFIX):])] = \
-                _readonly(value, _Entity._REFUSAL)
-        else:
-            self.state._assign(key, value)          # neutral world
+        if scope == 'world':
+            self.state._assign(target, value)
+        elif scope == 'server':
+            self._server[target] = _readonly(value, _Entity._REFUSAL)
+        elif target != self.id:
+            # Only an authoritative reset may overwrite our local movement.
+            if reset:
+                self.clear_smoothing(target)
+            value = _readonly(value, _Entity._REFUSAL)
+            if self._interpolation.enabled:
+                self._interpolation.stage(target, value, frame_at, frame_number)
+            self._owner[target] = value
 
     def _reset_mine(self, message: dict) -> None:
         """Apply an authoritative owner-slice correction."""
@@ -478,15 +480,6 @@ class Network:
         self._mine_changes.keys.clear()
         self._mine_dirty = False
         self._mine_published = message.get('published', True)
-
-    def _remove(self, key: str) -> None:
-        if key.startswith(OWNER_PREFIX):
-            self._interpolation.forget(int(key[len(OWNER_PREFIX):]))
-            self._owner.pop(int(key[len(OWNER_PREFIX):]), None)
-        elif key.startswith(SERVER_PREFIX):
-            self._server.pop(int(key[len(SERVER_PREFIX):]), None)
-        else:
-            self.state._remove(key)
 
     def _handler(self, name: str, *args) -> None:
         handler = self._screen.registry.get(name)

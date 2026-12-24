@@ -59,7 +59,7 @@ def free_port():
 def finish_handshake(connection):
     """Complete the private hello -> ready exchange for a raw test client."""
     hello = connection.read_until(lambda message: message.get('t') == 'hello')
-    connection.send({'t': 'ready'})
+    connection.send(network_protocol._ready())
     connection.read_until(lambda message: message.get('t') == 'connected')
     return hello
 
@@ -604,6 +604,100 @@ class PublicationTest(PublicationFixture):
 
         self.assertEqual(dict(first.others())[second.id]._merged(),
                          {'x': 10, 'y': 15})
+
+
+class StateProtocolTest(PublicationFixture):
+    def test_world_keys_survive_snapshots_updates_deletes_and_departures(self):
+        class Game(Room):
+            def start(self):
+                self.state = {'player:1': 'green', 'server:1': 50, 'owners': 'world',
+                              'server:status': 'open', '1': 'one'}
+
+            def join(self, player):
+                player.seed(x=10)
+                player.state['hp'] = 100
+
+            @action
+            def change(self, player):
+                self.state['player:1'] = 'blue'
+                del self.state['server:1']
+                player.state['hp'] = 75
+                player.reset(x=20)
+
+        server = self.server(Game())
+        a, first = self.join(server)
+        b, second = self.join(server)
+        self.assertEqual(second.state, server._room.state)
+        self.assertEqual(dict(dict(second.others())[1]), {'x': 10, 'hp': 100})
+        first.call('change')
+        self.pump([a, b], 20)
+        self.assertEqual(second.state['player:1'], 'blue')
+        self.assertNotIn('server:1', second.state)
+        self.assertEqual(dict(dict(second.others())[1]), {'x': 20, 'hp': 75})
+        self.assertEqual(second.state['1'], 'one')
+        self.assertEqual(second.state['server:status'], 'open')
+        first.close()
+        self.pump([b], 15)
+        self.assertEqual(list(second.others()), [])
+        self.assertNotIn(first.id, second._owner)
+        self.assertNotIn(first.id, second._server)
+        self.assertEqual(second.state['player:1'], 'blue')
+
+    def test_reject_unversioned_and_incompatible_clients_before_join(self):
+        server = self.server()
+        for fields in ({}, {'protocol': 999}, {'protocol': 2.0}):
+            with self.subTest(fields=fields):
+                conn = _Connection.connect('localhost', server._port)
+                self.addCleanup(conn.close)
+                hello = conn.read_until(lambda m: m['t'] == 'hello')
+                self.assertEqual(hello['protocol'], network_protocol.PROTOCOL_VERSION)
+                conn.send({'t': 'ready', **fields})
+                reply = conn.read_until(lambda m: m['t'] in ('connected', 'rejected'))
+                self.assertEqual(reply['t'], 'rejected')
+                self.assertIn('protocol mismatch', reply['reason'])
+                self.assertEqual(server._room.players, [])
+
+    def test_client_checks_version_before_sending_ready(self):
+        server = self.server()
+        for fields in ({}, {'protocol': 999}):
+            with self.subTest(fields=fields), patch(
+                    'pydraw_network.server._hello', return_value={'t': 'hello', **fields}):
+                with self.assertRaisesRegex(PydrawError, 'protocol mismatch'):
+                    self.join(server)
+                self.assertEqual(server._room.players, [])
+
+    def test_bad_snapshot_does_not_partially_replace_state(self):
+        server = self.server()
+        _, net = self.join(server)
+        players = list(net.players)
+        for owners in ({'01': {}}, {'someone': {}}, {'1': []}, {'9': {}}):
+            with self.assertRaises(network_protocol._ProtocolError):
+                net._dispatch({'t': 'snapshot', 'players': [1], 'world': {'bad': True},
+                               'owners': owners, 'server': {}})
+            self.assertEqual(net.state, {})
+            self.assertEqual(net.players, players)
+
+    def test_invalid_state_targets_are_refused(self):
+        for delta in [
+            {'t': 'set', 'key': 'player:1', 'value': {}},
+            {'t': 'set', 'scope': 'world', 'key': 1, 'value': 2},
+            {'t': 'set', 'scope': 'owner', 'id': True, 'value': {}},
+            {'t': 'set', 'scope': 'server', 'id': 1, 'value': []},
+            {'t': 'set', 'scope': 'server', 'id': 2, 'value': {}, 'reset': True},
+            {'t': 'del', 'scope': 'world', 'id': 1, 'key': 'x'},
+        ]:
+            with self.subTest(delta=delta), self.assertRaises(network_protocol._ProtocolError):
+                network_protocol._state_target(delta)
+
+    def test_batching_keeps_scopes_separate_and_resets_are_barriers(self):
+        key = network_protocol._coalesce_key
+        update = network_protocol._state_set
+        world = key(update('world', 'player:1', 0))
+        owner = key(update('owner', 1, {}))
+        server = key(update('server', 1, {}))
+        self.assertEqual(len({world, owner, server}), 3)
+        self.assertEqual(world, key(network_protocol._world_delete('player:1')))
+        self.assertIsNone(key(update('owner', 1, {}, reset=True)))
 
 
 class CollectDemoTest(PublicationFixture):
@@ -1247,7 +1341,7 @@ class LifecycleTest(unittest.TestCase):
         hello = connection.read_until(lambda message: message.get('t') == 'hello')
         self.assertEqual(room.players, [])
 
-        connection.send({'t': 'ready'})
+        connection.send(network_protocol._ready())
         connection.read_until(lambda message: message.get('t') == 'snapshot')
         self.wait_until(lambda: len(room.players) == 1)
         self.assertEqual(room.events, ['start', ('join', hello['id'])])
@@ -1456,7 +1550,7 @@ class TrackedStateTest(unittest.TestCase):
 
     def test_invalid_keys_are_rejected_before_any_changes(self):
         self.room.state['a'] = 1
-        for key in (1, 'server:1', 'player:2'):
+        for key in (1, None, (1, 2)):
             with self.assertRaises(InvalidArgumentError):
                 self.room.state.update({'a': 2, key: 3})
         with self.assertRaisesRegex(InvalidArgumentError, 'strings'):
@@ -2050,7 +2144,7 @@ class SmoothingTest(unittest.TestCase):
         self.net._interpolation._pending_pose_samples = {}
         for x in (10, 20):
             message = _FramedMessage(
-                {'t': 'set', 'key': 'player:2', 'value': {'x': x}},
+                {'t': 'set', 'scope': 'owner', 'id': 2, 'value': {'x': x}},
                 frame_number=7, frame_time=now,
             )
             self.net._dispatch(message)
@@ -2067,7 +2161,7 @@ class SmoothingTest(unittest.TestCase):
         self.net._interpolation._pending_pose_samples = {}
         for frame, x in ((7, 10), (8, 20)):
             self.net._dispatch(_FramedMessage(
-                {'t': 'set', 'key': 'player:2', 'value': {'x': x}},
+                {'t': 'set', 'scope': 'owner', 'id': 2, 'value': {'x': x}},
                 frame_number=frame, frame_time=now + (frame - 7) / 30,
             ))
         self.net._interpolation._commit_pose_samples()
@@ -2445,7 +2539,7 @@ class FramingTest(unittest.TestCase):
         already sent, so a world that barely changed is nearly free to resend.
         """
         rocks = self.rocks()
-        message = {'t': 'set', 'key': 'rocks', 'value': rocks}
+        message = {'t': 'set', 'scope': 'world', 'key': 'rocks', 'value': rocks}
 
         raw = len(json.dumps(message, separators=(',', ':')))
         first = len(self.sent(message))
@@ -2456,7 +2550,7 @@ class FramingTest(unittest.TestCase):
         self.assertLess(second, first / 4)       # ~2.4 KB -> ~0.4 KB once warm
 
     def test_a_body_round_trips_through_the_stream(self):
-        message = {'t': 'set', 'key': 'rocks', 'value': self.rocks()}
+        message = {'t': 'set', 'scope': 'world', 'key': 'rocks', 'value': self.rocks()}
         self.receiver._buffer = self.sent(message)
         self.receiver._collect()
 
@@ -2476,7 +2570,7 @@ class FramingTest(unittest.TestCase):
 
     def test_a_batch_is_one_frame_but_many_messages(self):
         messages = [
-            {'t': 'set', 'key': f'player:{i}', 'value': {'x': i}}
+            {'t': 'set', 'scope': 'owner', 'id': i, 'value': {'x': i}}
             for i in range(1, 8)
         ]
         for message in messages:
@@ -2495,9 +2589,9 @@ class FramingTest(unittest.TestCase):
 
     def test_timestamped_batch_shares_one_private_server_time(self):
         messages = [
-            {'t': 'set', 'key': 'player:2', 'value': {'x': 1}},
+            {'t': 'set', 'scope': 'owner', 'id': 2, 'value': {'x': 1}},
             {'t': 'event', 'name': 'fire', 'data': {}},
-            {'t': 'set', 'key': 'player:2', 'value': {'x': 2}},
+            {'t': 'set', 'scope': 'owner', 'id': 2, 'value': {'x': 2}},
         ]
         for message in messages:
             self.sender.queue_body(_encode(message))
@@ -2513,15 +2607,14 @@ class FramingTest(unittest.TestCase):
         )
 
     def test_state_coalescing_stops_at_an_event_barrier(self):
-        def queue(message, key=None):
-            self.sender.queue_body(_encode(message), key)
+        def queue(message):
+            self.sender.queue_body(_encode(message), network_protocol._coalesce_key(message))
 
-        state_key = ('state', 'player:2')
-        queue({'t': 'set', 'key': 'player:2', 'value': {'x': 1}}, state_key)
-        queue({'t': 'set', 'key': 'player:2', 'value': {'x': 2}}, state_key)
+        queue({'t': 'set', 'scope': 'owner', 'id': 2, 'value': {'x': 1}})
+        queue({'t': 'set', 'scope': 'owner', 'id': 2, 'value': {'x': 2}})
         queue({'t': 'event', 'name': 'fire', 'data': {'x': 2}})
-        queue({'t': 'set', 'key': 'player:2', 'value': {'x': 3}}, state_key)
-        queue({'t': 'set', 'key': 'player:2', 'value': {'x': 4}}, state_key)
+        queue({'t': 'set', 'scope': 'owner', 'id': 2, 'value': {'x': 3}})
+        queue({'t': 'set', 'scope': 'owner', 'id': 2, 'value': {'x': 4}})
         self.sender.send_queued()
 
         arrived = self.receiver.poll()
@@ -2533,12 +2626,12 @@ class FramingTest(unittest.TestCase):
 
     def test_frames_really_do_contain_newline_bytes(self):
         """The reason for length-prefixed framing, asserted rather than assumed."""
-        wire = self.sent({'t': 'set', 'key': 'rocks', 'value': self.rocks()})
+        wire = self.sent({'t': 'set', 'scope': 'world', 'key': 'rocks', 'value': self.rocks()})
         self.assertGreater(wire.count(b'\n'), 0)
 
     def test_a_stream_out_of_step_is_refused(self):
         """A flipped byte must fail loudly rather than decode to something wrong."""
-        wire = bytearray(self.sent({'t': 'set', 'key': 'rocks',
+        wire = bytearray(self.sent({'t': 'set', 'scope': 'world', 'key': 'rocks',
                                     'value': self.rocks()}))
         wire[HEADER + 40] ^= 0xFF
         self.receiver._buffer = bytes(wire)
@@ -3089,7 +3182,7 @@ class ValueSerializationTest(unittest.TestCase):
         left, right = socket.socketpair()
         sender, receiver = _Connection(left), _Connection(right)
         try:
-            sender.send({'t': 'set', 'key': 'k', 'value': value})
+            sender.send({'t': 'set', 'scope': 'world', 'key': 'k', 'value': value})
             return receiver.poll()[0]['value']
         finally:
             sender.close()
@@ -3324,7 +3417,7 @@ class HousekeepingTest(unittest.TestCase):
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
             for kilobytes in range(40, 140, 10):
-                server._body({'t': 'set', 'key': 'map',
+                server._body({'t': 'set', 'scope': 'world', 'key': 'map',
                               'value': ['x' * 1000] * kilobytes})
 
         warnings = [line for line in printed.getvalue().splitlines()
@@ -3338,7 +3431,7 @@ class HousekeepingTest(unittest.TestCase):
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
             for key in ('map', 'strokes'):
-                server._body({'t': 'set', 'key': key,
+                server._body({'t': 'set', 'scope': 'world', 'key': key,
                               'value': ['x' * 1000] * 40})
 
         warnings = [line for line in printed.getvalue().splitlines()
@@ -4014,7 +4107,7 @@ class ServedArenaTest(unittest.TestCase):
         connection, player_id = self.join(100, 100)
         self.assertEqual(player_id, 1)
         snapshot = connection.read_until(lambda m: m.get('t') == 'snapshot')
-        self.assertEqual(snapshot['state']['server:1'], {'hp': 100, 'kills': 0})
+        self.assertEqual(snapshot['server']['1'], {'hp': 100, 'kills': 0})
 
     def test_firing_is_adjudicated_by_the_server(self):
         shooter, _ = self.join(100, 100)
@@ -4027,7 +4120,8 @@ class ServedArenaTest(unittest.TestCase):
         while time.perf_counter() < deadline and hp != 80:
             for message in victim.poll():
                 if (message.get('t') == 'set'
-                        and message.get('key') == f'server:{victim_id}'):
+                        and message.get('scope') == 'server'
+                        and message.get('id') == victim_id):
                     hp = message['value']['hp']
             time.sleep(1 / 60)
         self.assertEqual(hp, 80)

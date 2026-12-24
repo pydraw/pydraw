@@ -15,7 +15,8 @@ from pydraw.serial import encode as _encode_values, is_serializable
 
 from .protocol import (
     CONNECTION_TIMEOUT, DEFAULT_PORT, HANDSHAKE_TIMEOUT, HEARTBEAT_INTERVAL,
-    OWNER_PREFIX, RESYNC_COOLDOWN, SERVER_PREFIX, _Connection, _check_game, _encode,
+    RESYNC_COOLDOWN, _Connection, _check_game, _coalesce_key, _encode, _hello,
+    _snapshot, _state_set, _version_error, _world_delete,
 )
 from .room import (
     BYTE_LIMIT, MESSAGE_LIMIT, REPLAY_LIMIT, REPLICATION_RATE, RESERVED, TICK_RATE,
@@ -220,12 +221,15 @@ class _Server:
         # Reserve the id; `ready` creates the Player.
         players = list(self._owner)
         players.append(player_id)
-        self._send_to(conn, {'t': 'hello', 'id': player_id,
-                             'players': players,
-                             'room': type(self._room).__name__,
-                             'game': self._game,
-                             'replication_rate': self._replication_rate})
+        self._send_to(conn, _hello(player_id, players, type(self._room).__name__,
+                                   self._game, self._replication_rate))
         conn.send_queued(sent_at=time.perf_counter())
+
+    def _reject(self, sock, reason):
+        conn = self._conns[sock]
+        self._send_to(conn, {'t': 'rejected', 'reason': reason})
+        conn.send_queued(sent_at=time.perf_counter())
+        self._drop(sock, announce=False)
 
     def _establish(self, sock) -> None:
         """Commit a completed hello and begin exactly one Player lifecycle."""
@@ -248,9 +252,7 @@ class _Server:
             self._room.join(player)
         except Exception:
             self._report('join()')
-            self._send_to(conn, {'t': 'rejected', 'reason': 'Room.join() failed'})
-            conn.send_queued(sent_at=time.perf_counter())
-            self._drop(sock, announce=False)
+            self._reject(sock, 'Room.join() failed')
             return
         finally:
             player._joining = False
@@ -369,8 +371,6 @@ class _Server:
             self._guarded('leave()', self._room.leave, player)
             if announce and was_published:
                 # leave() finishes before other clients hear playerquit.
-                self._broadcast({'t': 'del', 'key': f'{OWNER_PREFIX}{player_id}'})
-                self._broadcast({'t': 'del', 'key': f'{SERVER_PREFIX}{player_id}'})
                 self._broadcast({'t': 'leave', 'id': player_id})
 
     # -- message handling ---------------------------------------------------
@@ -382,7 +382,11 @@ class _Server:
             return
         if not conn.established:
             if kind == 'ready':
-                self._establish(sock)
+                error = _version_error(message)
+                if error:
+                    self._reject(sock, error)
+                else:
+                    self._establish(sock)
             else:
                 self._complain(
                     f'connection {self._ids.get(sock)} sent {kind!r} before it '
@@ -422,9 +426,8 @@ class _Server:
         players = list(self._owner)
         if player_id is not None and player_id not in players:
             players.append(player_id)
-        self._send_to(conn, {'t': 'snapshot',
-                             'state': self._compose(include=player_id),
-                             'players': players})
+        server = {pid: self._players[pid].state for pid in players}
+        self._send_to(conn, _snapshot(self._room.state, self._owner, server, players))
         if player_id in self._owner:
             self._send_to(conn, {
                 't': 'reset',
@@ -523,8 +526,7 @@ class _Server:
             self._reset_owner(player, accepted)
         else:
             self._owner[player.id] = self._readonly_owner(accepted)
-            self._broadcast({'t': 'set', 'key': f'{OWNER_PREFIX}{player.id}',
-                             'value': self._owner[player.id]}, skip=sock)
+            self._broadcast(_state_set('owner', player.id, self._owner[player.id]), skip=sock)
 
     def _readonly_owner(self, value: dict):
         return _readonly(
@@ -558,8 +560,7 @@ class _Server:
         self._generations[player.id] += 1
         self._owner[player.id] = self._readonly_owner(slice_)
         self._send_owner_reset(player)
-        self._broadcast({'t': 'set', 'key': f'{OWNER_PREFIX}{player.id}',
-                         'value': self._owner[player.id], 'reset': True},
+        self._broadcast(_state_set('owner', player.id, self._owner[player.id], reset=True),
                         skip=player._conn._sock)
 
     def _send_owner_reset(self, player: Player) -> None:
@@ -591,12 +592,10 @@ class _Server:
     def _publish_player(self, player: Player, snapshot_follows=False) -> None:
         """Publish one player's initial state before announcing their arrival."""
         sock = player._conn._sock
-        self._publish(player.id, dict(player.state), self._server_shadow,
-                      f'player {player.id} state',
-                      key=f'{SERVER_PREFIX}{player.id}', skip=sock if snapshot_follows else None)
+        self._publish('server', player.id, player.state, self._server_shadow,
+                      f'player {player.id} state', skip=sock if snapshot_follows else None)
         player._changes.take()
-        self._broadcast({'t': 'set', 'key': f'{OWNER_PREFIX}{player.id}',
-                         'value': self._owner[player.id]}, skip=sock)
+        self._broadcast(_state_set('owner', player.id, self._owner[player.id]), skip=sock)
         self._broadcast({'t': 'join', 'id': player.id}, skip=sock)
 
     def _guarded(self, what: str, function, *args, **kwargs):
@@ -705,23 +704,21 @@ class _Server:
         live = world.keys()
 
         for key in (set(live) if sweep else written & live):
-            self._publish(key, world[key], self._world_shadow,
+            self._publish('world', key, world[key], self._world_shadow,
                           f'net.state[{key!r}]')
         for key in ((self._world_shadow.keys() - live) if sweep
                     else (written - live)):
             if self._world_shadow.pop(key, None) is not None:
-                self._broadcast({'t': 'del', 'key': key})
+                self._broadcast(_world_delete(key))
 
         for pid, player in self._players.items():
             if player._joining or pid not in self._owner:
                 continue
             if player._changes.take() or sweep:
-                self._publish(pid, dict(player.state), self._server_shadow,
-                              f'player {pid} state',
-                              key=f'{SERVER_PREFIX}{pid}')
+                self._publish('server', pid, player.state, self._server_shadow,
+                              f'player {pid} state')
 
-    def _publish(self, shadow_key, value, shadow: dict, what: str,
-                 key: str = None, skip=None) -> None:
+    def _publish(self, scope, target, value, shadow: dict, what: str, skip=None) -> None:
         """Broadcast a value if it really is not what the clients already have."""
         text = _canonical(value)
         if text is None:
@@ -733,23 +730,10 @@ class _Server:
                            f'about it -- room state has to be numbers, strings, '
                            f'lists and dicts')
             return
-        if shadow.get(shadow_key) == text:
+        if shadow.get(target) == text:
             return
-        shadow[shadow_key] = text
-        self._broadcast({'t': 'set', 'key': key if key is not None else shadow_key,
-                         'value': value}, skip=skip)
-
-    def _compose(self, include: int = None) -> dict:
-        """The whole replicated world, prefixed by owner, for a join snapshot."""
-        snap = dict(self._room.state)
-        for pid, slice in self._owner.items():
-            snap[f'{OWNER_PREFIX}{pid}'] = slice
-        published = set(self._owner)
-        if include in self._players:
-            published.add(include)
-        for pid in published:
-            snap[f'{SERVER_PREFIX}{pid}'] = dict(self._players[pid].state)
-        return snap
+        shadow[target] = text
+        self._broadcast(_state_set(scope, target, value), skip=skip)
 
     # -- sending ------------------------------------------------------------
 
@@ -758,7 +742,7 @@ class _Server:
         body = self._body(message)
         if body is None:
             return
-        coalesce_key = self._coalesce_key(message)
+        coalesce_key = _coalesce_key(message)
         for sock, conn in list(self._conns.items()):
             if sock is not skip and conn.established:
                 conn.queue_body(body, coalesce_key)
@@ -767,19 +751,7 @@ class _Server:
     def _send_to(self, conn, message: dict) -> None:
         body = self._body(message)
         if body is not None:
-            conn.queue_body(body, self._coalesce_key(message))
-
-    @staticmethod
-    def _coalesce_key(message: dict):
-        """Identify state writes that can replace one another inside a batch."""
-        if message.get('t') not in ('set', 'del') or message.get('reset'):
-            return None
-        key = message.get('key')
-        try:
-            hash(key)
-        except TypeError:
-            return None
-        return 'state', key
+            conn.queue_body(body, _coalesce_key(message))
 
     def _body(self, message: dict):
         """Encode a message, or say so once and drop it if it cannot be encoded."""
@@ -794,12 +766,15 @@ class _Server:
 
         # Warn when a value is too large for zlib's history window.
         if len(raw) > WINDOW and message.get('t') == 'set':
+            scope = message.get('scope', 'world')
+            target = message.get('key', message.get('id'))
+            label = f'net.state[{target!r}]' if scope == 'world' else f'player {target} {scope} state'
             self._complain(
-                f"net.state[{message.get('key')!r}] is {len(raw) // 1024} KB, past "
+                f"{label} is {len(raw) // 1024} KB, past "
                 f"the {WINDOW // 1024} KB the compressor can look back through, so "
                 f"every update sends all of it. Send the players less of it -- only "
                 f"what is near them, or a seed they can build it from themselves.",
-                about=('oversized', message.get('key')))
+                about=('oversized', scope, target))
         return raw
 
     def _flush_all(self, force_batch: bool = False) -> None:

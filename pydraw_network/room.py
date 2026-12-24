@@ -3,7 +3,6 @@
 from pydraw.errors import InvalidArgumentError, PydrawError
 from pydraw.util import verify
 
-from .protocol import OWNER_PREFIX, SERVER_PREFIX
 from .state import _Changes, _TrackedDict, _check_keys, _readonly
 
 TICK_RATE = 30          # Room ticks per second
@@ -13,11 +12,6 @@ BYTE_LIMIT = 4 << 20    # incoming compressed bytes per player per second
 REPLAY_LIMIT = 2 << 20  # maximum encoded bytes of retained events per room
 _EMPTY_SLICE = _readonly({}, 'player.slice is read-only -- the connected player owns it.')
 
-
-def _world_key(key):
-    if key.startswith((OWNER_PREFIX, SERVER_PREFIX)):
-        raise InvalidArgumentError(
-            f'Room.state key {key!r} uses a reserved player: or server: prefix.')
 
 # Room methods unavailable to net.call().
 RESERVED = {'start', 'stop', 'join', 'leave', 'tick', 'accept',
@@ -75,7 +69,7 @@ class Room:
 
     def __init__(self):
         self._changes = _Changes()
-        self._state = _TrackedDict(self._changes, None, validate=_world_key)
+        self._state = _TrackedDict(self._changes, None)
         self.players = []
         self._server = None
 
@@ -89,7 +83,7 @@ class Room:
         # Preserve tracking and publish removed keys.
         if not isinstance(value, dict):
             raise InvalidArgumentError('Room.state must be a dictionary.')
-        replacement = _TrackedDict(self._changes, None, validate=_world_key)
+        replacement = _TrackedDict(self._changes, None)
         replacement.update(value)
         self._changes.keys.update(self._state)
         self._state = replacement

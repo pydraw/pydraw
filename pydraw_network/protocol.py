@@ -1,4 +1,4 @@
-"""Socket framing and compression for pydraw.network."""
+"""Handshake, state messages, socket framing and compression for pydraw.network."""
 
 import json
 import select
@@ -16,9 +16,8 @@ HEARTBEAT_INTERVAL = 5.0
 CONNECTION_TIMEOUT = 15.0
 RESYNC_COOLDOWN = 1.0   # least time between two snapshots for the same client
 
-# Wire prefixes distinguish owner and server player slices.
-OWNER_PREFIX = 'player:'
-SERVER_PREFIX = 'server:'
+# Increment only for incompatible wire changes. The original format was unversioned.
+PROTOCOL_VERSION = 2
 
 # Frame: [sequence: 4][size: 4][compressed body].
 HEADER = 8
@@ -31,6 +30,113 @@ MAX_BACKLOG = 4 << 20
 # Private timestamp envelope for interpolation.
 FRAME_TIME_KEY = '~pydraw-frame-time'
 FRAME_MESSAGES_KEY = '~pydraw-frame-messages'
+
+
+class _ProtocolError(ValueError):
+    """A peer sent a message that cannot safely be applied."""
+
+
+def _hello(player_id, players, room, game, replication_rate):
+    return {'t': 'hello', 'protocol': PROTOCOL_VERSION, 'id': player_id,
+            'players': players, 'room': room, 'game': game,
+            'replication_rate': replication_rate}
+
+
+def _ready():
+    return {'t': 'ready', 'protocol': PROTOCOL_VERSION}
+
+
+def _version_error(message):
+    version = message.get('protocol')
+    if type(version) is int and version == PROTOCOL_VERSION:
+        return None
+    peer = 'host' if message['t'] == 'hello' else 'client'
+    actual = 'an unversioned protocol' if version is None else f'protocol {version!r}'
+    return (f'Network protocol mismatch. The {peer} uses {actual}, '
+            f'but this copy expects protocol {PROTOCOL_VERSION}. '
+            'Update the host and client to compatible versions')
+
+
+def _state_set(scope, target, value, *, reset=False):
+    # Keeping the repeated prefix together improves compression of batched poses.
+    field = 'key' if scope == 'world' else 'id'
+    message = {'t': 'set', 'scope': scope, 'value': value, field: target}
+    if reset:
+        message['reset'] = True
+    return message
+
+
+def _world_delete(key):
+    # A single leave message removes both player slices.
+    return {'t': 'del', 'scope': 'world', 'key': key}
+
+
+def _player_id(value):
+    return type(value) is int and value > 0
+
+
+def _state_target(message):
+    """Validate a delta and return its unambiguous address."""
+    scope = message.get('scope')
+    if scope == 'world':
+        target = message.get('key')
+        if not isinstance(target, str) or 'id' in message:
+            raise _ProtocolError('a world update needs a string key')
+    elif scope in ('owner', 'server'):
+        target = message.get('id')
+        if not _player_id(target) or 'key' in message:
+            raise _ProtocolError('a player update needs a positive integer id')
+        if not isinstance(message.get('value'), dict):
+            raise _ProtocolError('a player update needs a dictionary')
+    else:
+        raise _ProtocolError('unknown state scope')
+    if 'reset' in message and (scope != 'owner' or type(message['reset']) is not bool):
+        raise _ProtocolError('only owner updates can reset movement')
+    if message['t'] == 'del':
+        if scope != 'world' or 'value' in message:
+            raise _ProtocolError('only world keys can be deleted individually')
+    elif 'value' not in message:
+        raise _ProtocolError('missing state value')
+    return scope, target
+
+
+def _coalesce_key(message):
+    """Only writes to the same field can replace each other within a batch."""
+    if message.get('t') in ('set', 'del') and not message.get('reset'):
+        return _state_target(message)
+    return None
+
+
+def _snapshot(world, owners, server, players):
+    # JSON object keys are strings. Only protocol-owned maps encode player IDs.
+    return {'t': 'snapshot', 'world': world, 'owners': owners,
+            'server': server, 'players': players}
+
+
+def _read_snapshot(message):
+    """Validate the entire snapshot before replacing any client state."""
+    world = message.get('world')
+    players = message.get('players')
+    if not isinstance(world, dict) or not all(isinstance(k, str) for k in world):
+        raise _ProtocolError('invalid world snapshot')
+    if (not isinstance(players, list) or not all(map(_player_id, players))
+            or len(set(players)) != len(players)):
+        raise _ProtocolError('invalid player list')
+
+    ids = {str(pid): pid for pid in players}
+
+    def slices(name):
+        values = message.get(name)
+        if not isinstance(values, dict):
+            raise _ProtocolError(f'invalid {name} snapshot')
+        result = {}
+        for key, fields in values.items():
+            if key not in ids or not isinstance(fields, dict):
+                raise _ProtocolError(f'invalid player in {name} snapshot')
+            result[ids[key]] = fields
+        return result
+
+    return world, slices('owners'), slices('server'), players
 
 
 def _encode(message: dict) -> bytes:

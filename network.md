@@ -169,8 +169,8 @@ net.mine['position'].move(5, 0)
 ```
 
 Use string keys in network dictionaries, even inside lists. For example,
-write `scores[str(player.id)] = 10`. The top-level keys of `Room.state`
-reserve the prefixes `player:` and `server:` for player data.
+write `scores[str(player.id)] = 10`. Names like `'player:1'` and
+`'server:status'` are ordinary world keys. Only the Room can write them.
 
 ## Level 4. Server authority
 
@@ -390,6 +390,7 @@ In a one-file game, the Room and anything it uses must appear above the first
 | --- | --- |
 | `couldn't find a game` | Start the host first. Check the address and port. The TCP connection attempt has a five-second timeout. |
 | `game mismatch` | Use the same `game=` value in both programs. Close any previous game on that port or give the new game its own port. |
+| `protocol mismatch` | Update the host and all clients to compatible networking versions, then restart the game. The previous unversioned protocol cannot join a protocol 2 game. |
 | `has no action` | Check the spelling in `net.call()` and the list of available actions in the calling client's terminal. |
 | A method needs `@action` | Decorate the method only if players should be able to call it. |
 | A field is read-only | Ask the Room to change its field through an action. Write your own movement into `net.mine`. |
@@ -521,6 +522,15 @@ Connections use TCP with framed JSON and streaming compression. Handshake timeou
 heartbeats, traffic limits, and bounded outgoing buffers prevent one bad connection
 from stalling the Room.
 
+Protocol 2 separates world state, player-owned fields and server-managed player
+fields in each snapshot. Updates identify their scope and carry either a world
+key or a numeric player ID. A single departure removes both sets of player
+fields. The host and client check protocol compatibility before `Room.join()`.
+The protocol number is independent of the package version.
+
+See the [frame size comparison](benchmarks/network_protocol.md) for measurements
+and instructions to repeat them.
+
 Physics, collision detection, lag compensation, persistence, matchmaking, and
 hostile-internet security remain game or application concerns.
 
@@ -538,7 +548,7 @@ networking implementation unloaded.
 | [interpolation](pydraw_network/interpolation.py) | Align clocks and smooth remote movement |
 | [room](pydraw_network/room.py) | Define Room, Player, actions and event reviewers |
 | [server](pydraw_network/server.py) | Manage connections, run Room callbacks and replicate state |
-| [protocol](pydraw_network/protocol.py) | Frame, compress and queue messages |
+| [protocol](pydraw_network/protocol.py) | Define the handshake and state messages, validate updates, frame and compress traffic |
 | [state](pydraw_network/state.py) | Track nested changes and enforce read-only containers |
 | [loader](pydraw_network/loader.py) | Load a Room without running the graphical client |
 
