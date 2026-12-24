@@ -1,59 +1,54 @@
-# Networking with pydraw
+# Multiplayer with pyDraw
 
-`pydraw.network` adds small-room multiplayer to an ordinary pydraw program. It
-works without custom server code, but a `Room` can take authority over rules such
-as health, scoring, and respawning.
+Each computer draws its own picture. Players share the data that tells them
+what to draw. Start with a mouse position, then add messages, shared rules
+and a score that everyone agrees on.
+
+| Level | Learn | Try |
+| --- | --- | --- |
+| [1. Shared movement](#level-1-shared-movement) | Share a position with `net.mine` | [Cursors](examples/net_cursors.py) |
+| [2. Events](#level-2-events) | Send a message when something happens | [Tag](examples/net_tag.py) and [Paint](examples/net_paint.py) |
+| [3. Shared rules](#level-3-shared-rules) | Give one Room control of shared data | [Coin collector](examples/net_collect.py) |
+| [4. Server authority](#level-4-server-authority) | Check each request before awarding points | [Coin collector](examples/net_collect.py) and [Pong](examples/net_pong.py) |
+| [5. Advanced multiplayer](#level-5-advanced-multiplayer) | Smooth movement and correct mistakes | [Ships](examples/net_ships.py) and [Ships v2](examples/net_ships_v2.py) |
+
+Already building a game? Jump to the [API reference](#api-reference) or
+[troubleshooting](#troubleshooting).
+
+## Level 1. Shared movement
+
+Save this program as `cursors.py` in the repository root. Run
+`python3 cursors.py` in two terminals on the same computer. Move the mouse
+in one window. Your blue dot appears as an orange dot in the other window.
 
 ```python
-from pydraw import *
-from pydraw.network import *
-```
+from pydraw import Color, Location, Oval, Screen
+from pydraw.network import Network
 
-## A first multiplayer program
+screen = Screen(640, 400, 'Shared cursors')
+net = Network(screen)
+net.mine['cursor'] = Location(320, 200)
 
-This complete example gives every player a movable circle. The first copy hosts;
-later copies connect to it.
-
-```python
-import sys
-
-from pydraw import *
-from pydraw.network import *
-
-HOST = sys.argv[1] if len(sys.argv) > 1 else 'localhost'
-
-screen = Screen(800, 600, 'Multiplayer Dots')
-net = Network(screen, HOST, room=Room, game='dots')
-net.mine.update(x=400, y=300)
-net.smooth('x', 'y')
-
-me = Oval(screen, 0, 0, 30, 30, Color('blue'))
-circles = {}
+me = Oval(screen, 0, 0, 16, 16, Color('blue'))
+others = {}
 
 
-def keydown(key):
-    key = str(key)
-    if key == 'left':  net.mine['x'] -= 10
-    if key == 'right': net.mine['x'] += 10
-    if key == 'up':    net.mine['y'] -= 10
-    if key == 'down':  net.mine['y'] += 10
+def mousemove(location):
+    net.mine['cursor'] = location
 
 
 def playerquit(player_id):
-    if player_id in circles:
-        circles.pop(player_id).remove()
+    if player_id in others:
+        others.pop(player_id).remove()
 
 
 screen.listen()
-
-running = True
-while running:
-    me.moveto(net.mine['x'], net.mine['y'])
-
+while net.connected():
+    me.center(net.mine['cursor'])
     for player_id, player in net.others():
-        if player_id not in circles:
-            circles[player_id] = Oval(screen, 0, 0, 30, 30, Color('red'))
-        circles[player_id].moveto(player['x'], player['y'])
+        if player_id not in others:
+            others[player_id] = Oval(screen, 0, 0, 16, 16, Color('orange'))
+        others[player_id].center(player['cursor'])
 
     screen.update()
     screen.sleep(1 / 60)
@@ -62,40 +57,100 @@ net.close()
 screen.exit()
 ```
 
-Run it twice on one computer:
+The first copy of `Network(screen)` hosts the game. Later copies join it.
+`net.mine` holds the values you control. Each `screen.update()` exchanges
+changes with the host. The loop uses each player's ID to reuse the same
+oval across frames. Close the second window and its dot disappears from
+the first. Closing the host ends the game for everyone.
 
-```sh
-python3 dots.py
-python3 dots.py
-```
+**Try it.** Change the orange dots to green in one copy. The players still
+agree on the positions because each copy chooses its own colors.
 
-From another computer, pass the host computer's address:
+### Connecting from another computer
 
-```sh
-python3 dots.py 192.168.1.20
-```
+On a trusted local network, keep the first copy running. In the second
+copy, replace `Network(screen)` with `Network(screen, '192.168.1.20')`,
+using the host computer's address. The host listens on TCP port 5005 by
+default. A client given an address only tries to join.
 
-Use the same optional `game` name in every copy. It keeps a Dots client from
-joining a different game that also uses `Room` on the same port. If the host
-sets a name, clients must supply it too. The TCP connection attempt has a
-five-second timeout.
+The [example file](examples/net_cursors.py) accepts the address on the
+command line and gives the game a name. From this repository, run
+`python3 -m examples.net_cursors` on the host and
+`python3 -m examples.net_cursors 192.168.1.20` on the other
+computer. Use the same version on both computers so the names match.
 
-The main pattern is simply:
+## Level 2. Events
+
+A position is **state**. A wave is an **event**. A player joining later
+needs your current position, but probably doesn't need yesterday's wave.
+Add these functions above `screen.listen()` in the cursors program.
 
 ```python
-net.mine['x'] += 4
+def keydown(key):
+    if key == 'space':
+        net.send('wave', message='Hello!')
 
-for player_id, player in net.others():
-    draw(player['x'], player['y'])
+
+def networkevent(name, data, sender):
+    if name == 'wave':
+        print(f"Player {sender}: {data['message']}")
 ```
 
-## State and ownership
+**Try it.** Press Space in one window. The message appears in the other
+copy's terminal. In [Tag](examples/net_tag.py), a similar event passes
+the role of “it” to another player.
 
-Every network value has one writer:
+### Remembering events for new players
+
+[Paint](examples/net_paint.py) keeps drawing events so a new player can
+rebuild the canvas. Use `keep=True` to include an event in that history.
+
+```python
+net.send('line', keep=True, x=100, y=80)
+```
+
+The Room keeps up to 2 MiB of encoded events by default. When the history
+fills up, the Room warns and discards the oldest events. Use shared state
+for information every new player needs. The paint example calls
+`self.clear_kept_events()` when someone clears the canvas.
+
+## Level 3. Shared rules
+
+Close the cursors game to free its port. Run `python3 -m examples.net_collect`
+twice from the repository root.
+Click the gold coin in either window. Each player has a personal score,
+and both see the same team total and the same next coin.
+
+A `Room` is a Python class that runs the game rules on the host. In
+[Coin collector](examples/net_collect.py), `start()` sets up the board
+and `join()` gives each new player a score. `SPOTS` is a list of locations.
+
+```python
+from pydraw.network import Network, Room, action
+
+class Collect(Room):
+    def start(self):
+        self.state['total'] = 0
+        self.state['coin'] = SPOTS[0]
+
+    def join(self, player):
+        player.state['score'] = 0
+```
+
+Use `net = Network(screen, room=Collect)` to run a game with these rules.
+The drawing code reads `net.state['coin']`, `net.state['total']` and
+`net.mine['score']`. The host initializes all three before `Network` returns.
+
+**Try it.** Collect two coins and open a third window. The new player
+starts with zero points and sees the existing team total.
+
+### Who can change a value?
+
+Each field has one writer. A single player can have fields from both sources.
 
 | Value | Written by | Read by clients |
 | --- | --- | --- |
-| `net.mine` | This client | As `net.mine` and through `net.others()` |
+| Client fields such as `cursor` | This client via `net.mine` | Through `net.mine` and `net.others()` |
 | `player.state` | The Room | Merged into that player's entity |
 | `Room.state` | The Room | As `net.state` |
 
@@ -117,59 +172,68 @@ Use string keys in network dictionaries, even inside lists. For example,
 write `scores[str(player.id)] = 10`. The top-level keys of `Room.state`
 reserve the prefixes `player:` and `server:` for player data.
 
-## Publishing and lifecycle
+## Level 4. Server authority
 
-A player becomes visible after its first `net.mine` state is published. This
-happens automatically on its first frame, even when that state is empty.
-
-```python
-def playerjoin(player_id):
-    print('joined:', player_id)
-
-
-def playerquit(player_id):
-    print('left:', player_id)
-
-
-def disconnected(reason):
-    print('Lost connection:', reason)
-```
-
-`net.players` contains your id and visible remote player ids. `net.others()` yields
-only remote players whose owner state is ready to read.
-
-`disconnected` runs once if your own connection fails. Without this handler,
-the reason appears in the terminal. Calling `net.close()` yourself is safe
-inside a callback and skips this notification.
-
-## Events
-
-State describes what remains true. Events describe something that happened.
+What happens if two players click the same coin? Both can ask for it.
+Only the Room awards the point. The click handler sends the mouse
+position and the total the player saw when they clicked.
 
 ```python
-net.send('wave', message='Hello!')
-
-
-def networkevent(name, data, sender):
-    if name == 'wave':
-        print(f"Player {sender}: {data['message']}")
+def mousedown(location, button):
+    if button == 1:
+        net.call('collect', at=location, total=net.state['total'])
 ```
 
-Events go to the other connected clients. They are transient unless `keep=True`
-is used to replay them to later joiners:
+Put this method inside `Collect`. The `@action` decorator lets clients call it by name.
+The Room supplies `player` from the connection. The remaining arguments
+come from `net.call()`.
 
 ```python
-net.send('line', keep=True, x=100, y=80)
+    @action
+    def collect(self, player, at, total):
+        # Another player may have taken the coin while this click was in flight.
+        if total != self.state['total']:
+            return
+        if not isinstance(at, Location) or at.distance(self.state['coin']) > RADIUS:
+            return
+
+        player.state['score'] += 1
+        self.state['total'] += 1
+        self.state['coin'] = SPOTS[self.state['total'] % len(SPOTS)]
 ```
 
-The Room keeps up to 2 MiB of encoded events by default. When the history
-fills up, the Room warns and discards the oldest events. Use shared state
-for information every new player needs. The paint example calls
-`self.clear_kept_events()` when someone clears the canvas.
+After the first hit, the total changes. A second request carrying the old
+total is now too late, even if the coin has returned to the same spot.
+A miss leaves the score unchanged.
 
-## Smoothing
+**Try it.** Click outside the coin, then on its edge. Change `RADIUS`
+in both copies and predict which clicks will count. In
+[Pong](examples/net_pong.py), look for the action that moves a paddle
+and the Room code that decides when someone scores.
 
-Local movement is immediate. Remote visual movement can be interpolated:
+An action runs later on the server. Returning a dictionary announces its result to
+the other clients through `networkevent`. Returning nothing keeps it private.
+
+If you move and call `net.call('fire')` in the same frame, the client sends
+your movement first, even between scheduled updates. Calls made before your
+first publication wait for it. The Room sends state changes before announcing
+the action result. Check the calling client's terminal for an unknown action,
+a missing `@action` decorator or incorrect arguments.
+
+## Level 5. Advanced multiplayer
+
+Compare [Ships](examples/net_ships.py) with [Ships v2](examples/net_ships_v2.py).
+In the first game each player manages their own health. In the second,
+the Room decides who was hit, changes health and chooses a new spawn.
+Players still steer their own ships immediately.
+
+**Try it.** Run two copies of Ships, then comment out `net.smooth('x', 'y')`
+in one. Watch the other ship turn and move. Smoothing changes how remote
+motion looks on that screen. The Room still receives the same coordinates.
+
+### Smoothing
+
+Keep local movement immediate and interpolate remote positions between updates.
 
 ```python
 net.smooth('x', 'y')
@@ -180,10 +244,10 @@ Do not smooth health, score, inventory, or other gameplay state. Use
 `net.clear_smoothing(player_id)` after drawing a teleport yourself. Resets from the
 server clear remote smoothing automatically.
 
-## An authoritative Room
+### An authoritative Room
 
 This Room chooses spawns, owns health and score, keeps movement on-screen, reviews
-chat, and handles respawning:
+chat, and handles respawning.
 
 ```python
 from pydraw.network import *
@@ -232,21 +296,12 @@ class Arena(Room):
         return {'message': message}
 ```
 
-The client selects the Room and calls its exposed action by name:
+Select the Room when connecting and call its exposed action by name.
 
 ```python
-net = Network(screen, HOST, room=Arena)
+net = Network(screen, room=Arena)
 net.call('respawn')
 ```
-
-An action runs later on the server. Returning a dictionary announces its result to
-the other clients through `networkevent`. Returning nothing keeps it private.
-
-If you move and call `net.call('fire')` in the same frame, the client sends
-your movement first, even between scheduled updates. Calls made before your
-first publication wait for it. The Room sends state changes before announcing
-the action result. Check the calling client's terminal for an unknown action,
-a missing `@action` decorator or incorrect arguments.
 
 ### `player.seed()`
 
@@ -254,12 +309,12 @@ a missing `@action` decorator or incorrect arguments.
 already in `net.mine` when `Network(...)` returns, and the client owns them after
 initialization.
 
-A Room that does not call `seed()` still works: the client's first frame publishes
-its initial `net.mine` instead. Call `seed()` only once, before publication.
+Without `seed()`, the client publishes its initial `net.mine` on the first
+frame. Call `seed()` only once, before publication.
 
 ### `Room.accept()`
 
-`accept()` reviews every state proposed by a client:
+`accept()` reviews every state proposed by a client. This example rejects excessive speed.
 
 ```python
 def accept(self, player, proposed, current):
@@ -280,7 +335,7 @@ hidden until the client writes again and the Room accepts the update.
 
 ### `player.reset()`
 
-`reset()` changes client-owned fields after publication:
+Use `reset()` to change client-owned fields after publication.
 
 ```python
 player.reset(x=400, y=300)
@@ -294,14 +349,14 @@ corrections. Older client movement cannot undo it.
 `player.state` holds server-managed fields for one player. Clients read those fields
 beside client-owned fields through `net.mine` and `net.others()`.
 
-`self.state` holds shared world state. Clients read it through `net.state`:
+`self.state` holds shared world state. Clients read it through `net.state`.
 
 ```python
 timer.text(f"{net.state['time_left']:.1f}")
 health.text(str(net.mine['health']))
 ```
 
-The Room can also send events itself:
+The Room can send an event to everyone or to one player.
 
 ```python
 self.broadcast('round_started', number=2)
@@ -312,14 +367,67 @@ An `@event` reviewer returns a dictionary to replace the event, `False` to block
 it, or nothing to relay it unchanged. An exception or an invalid return value
 drops the event. If `join()` raises an exception, the Room refuses the connection.
 
+### Running a separate server
+
+Start the Room before the clients to run the game without a host window.
+For Ships v2, run this from the repository root.
+
+```sh
+python3 -m pydraw.network examples.net_ships_v2:Arena
+```
+
+Now run `python3 -m examples.net_ships_v2` in another terminal to play.
+For a named game, pass the port and name after the Room, as in
+`python3 -m pydraw.network my_game:Arena 5005 arena`. In Python, use
+`serve(Arena, port=5005, game='arena')` and connect with `game='arena'`.
+
+In a one-file game, the Room and anything it uses must appear above the first
+`Screen` or `Network`. A Room can also live in its own module.
+
+## Troubleshooting
+
+| What you see | What to check |
+| --- | --- |
+| `couldn't find a game` | Start the host first. Check the address and port. The TCP connection attempt has a five-second timeout. |
+| `game mismatch` | Use the same `game=` value in both programs. Close any previous game on that port or give the new game its own port. |
+| `has no action` | Check the spelling in `net.call()` and the list of available actions in the calling client's terminal. |
+| A method needs `@action` | Decorate the method only if players should be able to call it. |
+| A field is read-only | Ask the Room to change its field through an action. Write your own movement into `net.mine`. |
+| Mouse or network callbacks never run | Define the handlers above `screen.listen()` and keep calling `screen.update()` or use `screen.loop()`. |
+
+For example, `net.call('colect')` in Coin collector prints this hint.
+
+```text
+Network: Collect has no action 'colect'. Available actions: collect. Did you mean 'collect'?
+```
+
+The hint never runs the suggested action. Correct the spelling and supply
+the expected arguments.
+
 ## API reference
 
-Client API:
+### Choosing a connection
+
+| Call | Behavior |
+| --- | --- |
+| `Network(screen)` | Host a default Room on `localhost` if the port is free, otherwise join. |
+| `Network(screen, '192.168.1.20')` | Connect to that host without starting a server. |
+| `Network(screen, room=Collect)` | Host or join a local game using the Collect Room. |
+| `Network(screen, room=None)` | Only connect, even on `localhost`. Use this for the previous connect-only behavior. |
+| `Network(screen, port=5006, game='tag')` | Use a separate port and require a matching game name. |
+
+Only the literal host `'localhost'` enables automatic hosting. A hosted game
+accepts connections from other computers on the network. Use a trusted
+network. Omitting `room` lets you join an existing custom Room without
+importing its class. Passing a Room class or instance checks its class name.
+If you specify `game`, every copy must use that same name.
+
+### Client API
 
 | API | Purpose |
 | --- | --- |
 | `net.id` | This player's numeric id |
-| `net.mine` | Merged entity; client-owned fields are writable |
+| `net.mine` | Your player data, with writable client-owned fields |
 | `net.state` | Read-only shared Room state |
 | `net.players` | This player and visible remote player ids |
 | `net.others()` | Iterate over read-only remote entities |
@@ -330,7 +438,7 @@ Client API:
 | `net.connected()` | Check whether the connection is alive |
 | `net.close()` | Close the client and any Room it hosts |
 
-Room and Player API:
+### Room and Player API
 
 | API | Purpose |
 | --- | --- |
@@ -345,7 +453,7 @@ Room and Player API:
 | `player.send(name, **data)` | Send an event to one player |
 | `player.resync()` | Send one player a fresh snapshot |
 
-Useful configuration:
+### Configuration
 
 ```python
 class Game(Room):
@@ -355,13 +463,38 @@ class Game(Room):
     byte_limit = 4 << 20
     replay_limit = 2 << 20
 
-net = Network(screen, HOST, room=Game, rate=30,
+net = Network(screen, room=Game, rate=30,
               precision={'x': 2, 'y': 2, 'angle': 1})
 ```
 
-`precision` rounds only the wire copy; local values remain exact.
+`precision` rounds values for transmission. Local values remain exact.
 
-## Lifecycle order
+### Player callbacks
+
+A player becomes visible when the Room seeds their state or the client
+publishes its first frame, even when `net.mine` is empty.
+
+```python
+def playerjoin(player_id):
+    print('joined:', player_id)
+
+
+def playerquit(player_id):
+    print('left:', player_id)
+
+
+def disconnected(reason):
+    print('Lost connection:', reason)
+```
+
+`net.players` contains your id and visible remote player ids. `net.others()` yields
+only remote players whose owner state is ready to read.
+
+`disconnected` runs once if your own connection fails. Without this handler,
+the reason appears in the terminal. Calling `net.close()` yourself is safe
+inside a callback and skips this notification.
+
+### Room lifecycle
 
 1. `start()` runs when the Room opens.
 2. `join(player)` runs after a client completes its handshake.
@@ -371,21 +504,6 @@ net = Network(screen, HOST, room=Game, rate=30,
 
 `Room.players` can briefly contain an unpublished player, but clients do not see
 that player or receive `playerjoin` until its first owner state exists.
-
-## Running a separate server
-
-Normally the first graphical client hosts. The same Room can run without a window:
-
-```sh
-python3 -m pydraw.network my_game:Arena
-```
-
-For a named game, pass the port and name after the Room, as in
-`python3 -m pydraw.network my_game:Arena 5005 arena`. In Python, use
-`serve(Arena, port=5005, game='arena')` and connect with `game='arena'`.
-
-In a one-file game, the Room and anything it uses must appear above the first
-`Screen` or `Network`. A Room can also live in its own module.
 
 ## Technical overview
 
@@ -427,11 +545,3 @@ networking implementation unloaded.
 The core provides frame hooks and handler discovery in [screen.py](pydraw/screen.py)
 and registers Color and Location with [serial.py](pydraw/serial.py). The extension
 registers its callbacks on import. Backends only receive platform input names.
-
-## Examples
-
-- [`net_paint.py`](examples/net_paint.py): drawing events and clearing replay history.
-- [`net_tag.py`](examples/net_tag.py): player-owned state.
-- [`net_pong.py`](examples/net_pong.py): server-owned state and actions.
-- [`net_ships.py`](examples/net_ships.py): a trust-based multiplayer game.
-- [`net_ships_v2.py`](examples/net_ships_v2.py): authoritative combat and spawns.

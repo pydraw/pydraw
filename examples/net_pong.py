@@ -2,13 +2,13 @@
 
 The Room owns the ball, score, and paddles. Clients request paddle movement.
 
-Run it:
+Run from the repository root. Replace the example IP with the host address.
 
     # player 1 hosts and plays the LEFT paddle
-    PYTHONPATH=~/Projects/pydraw python3 net_pong.py
+    python3 -m examples.net_pong
 
     # player 2 connects and plays the RIGHT paddle
-    PYTHONPATH=~/Projects/pydraw python3 net_pong.py <host-address>
+    python3 -m examples.net_pong 192.168.1.20
 
 Move your paddle with the mouse. Extra players just watch.
 """

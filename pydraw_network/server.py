@@ -1,6 +1,7 @@
 """Host a Room, manage connections and replicate authoritative state."""
 
 from collections import deque
+from difflib import get_close_matches
 import json
 import select
 import socket
@@ -635,8 +636,11 @@ class _Server:
             self._send_to(conn, {'t': 'error', 'message': message})
 
     def _run_action(self, sock, player: Player, action, data: dict) -> None:
-        if not isinstance(action, str) or action in RESERVED or action.startswith('_'):
+        if not isinstance(action, str):
             print(f'net: ignoring reserved/invalid action {action!r}', flush=True)
+            return
+        if action in RESERVED or action.startswith('_'):
+            self._action_error(sock, f'{action!r} is reserved. Call a public @action method.')
             return
 
         exposed = self._room._actions.get(action)
@@ -651,9 +655,16 @@ class _Server:
                 self._action_error(sock, f'{action!r} is a Room method. To call it remotely, '
                                          f'add @action above {action}().')
             else:
-                names = ', '.join(sorted(self._room._actions)) or '(none)'
-                self._action_error(sock, f'{type(self._room).__name__} has no action '
-                                         f'{action!r}. Available actions: {names}.')
+                names = sorted(self._room._actions)
+                message = f'{type(self._room).__name__} has no action {action!r}.'
+                if names:
+                    message += f" Available actions: {', '.join(names)}."
+                    matches = get_close_matches(action, names, n=1, cutoff=0.65)
+                    if matches:
+                        message += f' Did you mean {matches[0]!r}?'
+                else:
+                    message += ' Define a method with @action in your Room to use net.call().'
+                self._action_error(sock, message)
             return
         method = getattr(self._room, action)
 

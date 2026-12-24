@@ -30,38 +30,22 @@ of keyboard and mouse input in a fairly complex and functional fashion.
 
 ![screenshot](https://i.ibb.co/mq1k9V9/painter.png)
 
-### Net Paint
+## Multiplayer examples
 
-A shared canvas: everyone draws, and everyone sees it. The simplest kind of
-multiplayer -- send what you drew, listen for what everyone else drew.
+From the repository root, run the same command in two terminals. The first
+copy hosts. On a second computer, add the host's address to the command,
+as in `python3 -m examples.net_cursors 192.168.1.20`. Close the host before
+switching games because these examples share port 5005.
 
-### Net Pong
+| Example | What to try | Run |
+| --- | --- | --- |
+| [Cursors](net_cursors.py) | Move the mouse and watch the orange dot in the other window. | `python3 -m examples.net_cursors` |
+| [Tag](net_tag.py) | Use the arrow keys to pass “it” to another player. | `python3 -m examples.net_tag` |
+| [Paint](net_paint.py) | Draw a stroke, then open a third window to see the replay. | `python3 -m examples.net_paint` |
+| [Coin collector](net_collect.py) | Click the coin and compare your score with the team total. | `python3 -m examples.net_collect` |
+| [Pong](net_pong.py) | Move a paddle with the mouse. The Room controls the ball. | `python3 -m examples.net_pong` |
+| [Ships](net_ships.py) | Fly with the arrow keys and fire with Space. Each client tracks its own health. | `python3 -m examples.net_ships` |
+| [Ships v2](net_ships_v2.py) | Compare how the Room handles hits, health, scoring and respawns. | `python3 -m examples.net_ships_v2` |
 
-The server owns the ball, the score and the paddles. Clients only ask to move; the
-server decides whether to believe them, which is why nobody can fake the score.
-
-### Net Ships
-
-A simple multiplayer game with no custom Room. Each player owns their position,
-health, and score. Players use `net.send()` for `fire` and `score` events.
-
-```
-python3 net_ships.py            # host and play
-python3 net_ships.py <address>  # join someone else
-```
-
-### Net Ships v2
-
-The same game with server-owned health, scoring, hit detection, and spawns. It
-shows `Room`, `@action`, `player.state`, `player.seed()`, and `player.reset()`.
-
-```
-python3 net_ships_v2.py
-python3 net_ships_v2.py <address>
-```
-
-To run v2 as a server with no window:
-
-```
-python3 -m pydraw.network net_ships_v2:Arena
-```
+To run Ships v2 on a separate server without a window, start
+`python3 -m pydraw.network examples.net_ships_v2:Arena` before opening the clients.

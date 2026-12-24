@@ -2,10 +2,10 @@
 
 Players send drawing events and display the events they receive.
 
-Run it:
+Run from the repository root. Replace the example IP with the host address.
 
-    PYTHONPATH=~/Projects/pydraw python3 net_paint.py            # hosts + draws
-    PYTHONPATH=~/Projects/pydraw python3 net_paint.py <address>  # joins
+    python3 -m examples.net_paint            # hosts + draws
+    python3 -m examples.net_paint 192.168.1.20  # joins
 
 Drag to draw. 1-6 pick a color, [ ] change the brush, C clears, Z undoes your
 own last stroke.

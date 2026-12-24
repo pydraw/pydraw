@@ -2,10 +2,10 @@
 
 Players own position through net.mine. The server owns health, kills, and spawns.
 
-Run it:
+Run from the repository root. Replace the example IP with the host address.
 
-    PYTHONPATH=~/Projects/pydraw python3 net_ships_v2.py
-    PYTHONPATH=~/Projects/pydraw python3 net_ships_v2.py <address>
+    python3 -m examples.net_ships_v2
+    python3 -m examples.net_ships_v2 192.168.1.20
 
 Run the first line again in another terminal to add a player.
 

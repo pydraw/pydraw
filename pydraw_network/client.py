@@ -14,18 +14,27 @@ from .protocol import (
     CONNECTION_TIMEOUT, DEFAULT_PORT, HANDSHAKE_TIMEOUT, OWNER_PREFIX,
     RESYNC_COOLDOWN, SERVER_PREFIX, _Connection, _check_game,
 )
-from .room import _as_room
+from .room import Room, _as_room
 from .server import _Server
 from .state import _Changes, _check_keys, _readonly, _track
 
 OWN_RATE = 60           # client updates per second
+_AUTO_ROOM = object()   # explicit room=None means connect only
 
 
 class Network:
-    """A player's Screen-driven connection to a game."""
+    """Connect a Screen to a multiplayer game.
+
+    Network(screen) hosts on the first copy and joins on later copies.
+    Network(screen, '192.168.1.20') joins a game on another computer.
+    Network(screen, room=Arena) uses your own Room for the game rules.
+
+    Only 'localhost' can start a host. Pass room=None to only connect.
+    Set game to the same name on each client to distinguish games.
+    """
 
     def __init__(self, screen, host: str = 'localhost',
-                 port: int = DEFAULT_PORT, room=None, rate: int = OWN_RATE,
+                 port: int = DEFAULT_PORT, room=_AUTO_ROOM, rate: int = OWN_RATE,
                  precision: dict = None, *, game: str = None):
         verify(host, str, port, int)
         _check_game(game)
@@ -84,12 +93,14 @@ class Network:
         #: Your own player number, assigned by the server.
         self.id = None
 
-        # A local Room hosts only when this process wins the port.
-        room = _as_room(room) if room is not None else None
+        # An omitted room can join an existing custom server without knowing
+        # its class. Only an explicit Room requests a class-name check.
+        auto = room is _AUTO_ROOM
+        room = None if auto or room is None else _as_room(room)
         self._expected = type(room).__name__ if room is not None else None
 
-        if room is not None and host == 'localhost':
-            server = _Server(room, port, game=game)
+        if host == 'localhost' and (auto or room is not None):
+            server = _Server(Room() if auto else room, port, game=game)
             try:
                 server.start_background()
                 self._host_server = server

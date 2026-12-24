@@ -2,10 +2,10 @@
 
 Each client owns its ship, health, and score. There is no custom Room.
 
-Run it:
+Run from the repository root. Replace the example IP with the host address.
 
-    PYTHONPATH=~/Projects/pydraw python3 net_ships.py
-    PYTHONPATH=~/Projects/pydraw python3 net_ships.py <address>
+    python3 -m examples.net_ships
+    python3 -m examples.net_ships 192.168.1.20
 
 WASD / arrows to fly. SPACE fires.
 """
@@ -42,7 +42,7 @@ def heading(a):
 screen = Screen(WIDTH, HEIGHT, 'Asteroids PvP')
 screen.color(Color('black'))
 
-net = Network(screen, HOST, room=Room, game='ships')
+net = Network(screen, HOST, game='ships')
 net.smooth('x', 'y')
 net.smooth_angle('a')
 

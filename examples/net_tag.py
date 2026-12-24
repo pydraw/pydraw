@@ -2,10 +2,10 @@
 
 Each client owns its position and trusts tag events from other players.
 
-Run it:
+Run from the repository root. Replace the example IP with the host address.
 
-    PYTHONPATH=~/Projects/pydraw python3 net_tag.py            # hosts + plays
-    PYTHONPATH=~/Projects/pydraw python3 net_tag.py <address>  # joins
+    python3 -m examples.net_tag            # hosts + plays
+    python3 -m examples.net_tag 192.168.1.20  # joins
 
 WASD or the arrows to run; if you are IT, touch somebody to pass it on.
 """
@@ -32,7 +32,7 @@ HOST = sys.argv[1] if len(sys.argv) > 1 else 'localhost'
 screen = Screen(WIDTH, HEIGHT, 'Tag')
 screen.color(Color('gray20'))
 
-net = Network(screen, HOST, room=Room, game='tag')
+net = Network(screen, HOST, game='tag')
 net.smooth('x', 'y')
 
 net.mine['x'] = random.randint(SIZE, WIDTH - SIZE)

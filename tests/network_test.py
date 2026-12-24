@@ -606,6 +606,32 @@ class PublicationTest(PublicationFixture):
                          {'x': 10, 'y': 15})
 
 
+class CollectDemoTest(PublicationFixture):
+    def test_only_the_first_hit_scores_and_late_players_see_the_next_coin(self):
+        with patch.object(sys, 'path', [EXAMPLES_DIR, *sys.path]):
+            room = _load_room('net_collect', 'Collect')()
+        server = self.server(room)
+        a, first = self.join(server)
+        b, second = self.join(server)
+        coin = first.state['coin']
+        first.call('collect', at=Location(0, 0), total=0)
+        self.pump([a, b], 10)
+        self.assertEqual(first.state['total'], 0)
+
+        first.call('collect', at=coin, total=0)
+        self.pump([a, b], 15)
+        second.call('collect', at=second.state['coin'], total=0)
+        self.pump([a, b], 15)
+        self.assertEqual(first.mine['score'], 1)
+        self.assertEqual(second.mine['score'], 0)
+        self.assertEqual(second.state['total'], 1)
+        self.assertNotEqual(coin, second.state['coin'])
+        _, late = self.join(server)
+        self.assertEqual(late.state['coin'], second.state['coin'])
+        self.assertEqual(late.state['total'], 1)
+        self.assertEqual(late.mine['score'], 0)
+
+
 class AuthorityTest(PublicationFixture):
     """Exercise both ends of ownership and delivery on real connections."""
 
@@ -650,6 +676,34 @@ class AuthorityTest(PublicationFixture):
         with contextlib.redirect_stdout(output):
             self.pump([screen], 15)
         self.assertIn("has no action 'shoot'. Available actions: fire", output.getvalue())
+        self.assertNotIn('Did you mean', output.getvalue())
+
+    def test_typo_suggests_only_exposed_actions_and_does_not_call_them(self):
+        class Game(Room):
+            @action
+            def collect(self, player):
+                self.state['called'] = True
+
+            def collect_all(self, player):
+                pass
+
+        server = self.server(Game())
+        screen, net = self.join(server)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            net.call('colect')
+            self.pump([screen], 15)
+        self.assertIn("Did you mean 'collect'?", output.getvalue())
+        self.assertNotIn('collect_all', output.getvalue())
+        self.assertNotIn('called', server._room.state)
+
+    def test_empty_room_explains_how_to_add_actions(self):
+        screen, net = self.join(self.server())
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            net.call('fire')
+            self.pump([screen], 15)
+        self.assertIn('Define a method with @action', output.getvalue())
 
     def test_unchanged_clamp_does_not_reset_the_timeline(self):
         class Game(Room):
@@ -1029,6 +1083,35 @@ class InterceptionTest(unittest.TestCase):
         self.assertEqual(NotARoom.review._pydraw_event, 'shot')
 
 
+class AutoHostTest(unittest.TestCase):
+    def test_first_copy_hosts_and_second_joins_without_a_room_argument(self):
+        port = free_port()
+        first = Network(FakeScreen(), port=port)
+        self.addCleanup(first.close)
+        second = Network(FakeScreen(), port=port)
+        self.addCleanup(second.close)
+        self.assertIsInstance(first._host_server._room, Room)
+        self.assertIsNone(second._host_server)
+        self.assertNotEqual(first.id, second.id)
+        self.assertEqual(len(first._host_server._players), 2)
+
+    def test_explicit_none_and_address_only_connect(self):
+        for options in ({'room': None}, {'host': '127.0.0.1'}):
+            with self.subTest(options=options):
+                with self.assertRaisesRegex(PydrawError, "couldn't find a game"):
+                    net = Network(FakeScreen(), port=free_port(), **options)
+                    self.addCleanup(net.close)
+
+    def test_explicit_none_can_join_an_automatic_host(self):
+        port = free_port()
+        host = Network(FakeScreen(), port=port, game='cursors')
+        self.addCleanup(host.close)
+        client = Network(FakeScreen(), port=port, room=None, game='cursors')
+        self.addCleanup(client.close)
+        self.assertIsNone(client._host_server)
+        self.assertTrue(client.connected())
+
+
 class HandshakeTest(unittest.TestCase):
     """A game that names its room finds out when it dialled the wrong one."""
 
@@ -1061,7 +1144,7 @@ class HandshakeTest(unittest.TestCase):
         net.close()
 
     def test_a_game_with_no_room_still_connects(self):
-        """net_paint has no Room at all, so it declares nothing and checks nothing."""
+        """Clients can join an existing server without importing its Room class."""
         net = Network(FakeScreen(), 'localhost', self.port)
         self.assertEqual(net.id, 1)
         net.close()
