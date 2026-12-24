@@ -30,6 +30,19 @@ The easiest way to install pyDraw is from [PyPI](https://pypi.org/project/pydraw
 python -m pip install pydraw
 ```
 
+### Optional multiplayer
+
+Install the networking extra to share positions, exchange events and run
+multiplayer games on a trusted local network.
+
+```shell
+python -m pip install "pydraw[network]"
+```
+
+Games import `Network` and `Room` from `pydraw.network`. The separate
+`pydraw-network` distribution provides the implementation. The standalone
+`pydraw.py` download supports drawing only.
+
 ### Other Options
 
 You can also download the single-file `pydraw.py` from the

@@ -1,1 +1,3 @@
 include README_pypi.md
+prune tests
+prune pydraw_network

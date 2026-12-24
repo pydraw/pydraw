@@ -1,5 +1,5 @@
 """
-pyDraw v3.0a2
+pyDraw v3.0a3
 
 This library is a graphics-interface library designed to make graphics in Python
 easier and more simple. It was designed to be easy to teach/learn and to utilize
@@ -9190,7 +9190,7 @@ class CompoundObject(Object):
             Location(max(bound[2] for bound in bounds), max(bound[3] for bound in bounds)),
         )
 
-__version__ = '3.0a2'
+__version__ = '3.0a3'
 __all__ = [
     '__version__',
     'Color',

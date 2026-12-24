@@ -9,6 +9,21 @@ import pydraw
 
 class PublicApiTest(unittest.TestCase):
 
+    def test_missing_network_extension_is_optional_and_explains_installation(self):
+        # Simulate a core-only installation even when both packages are in the checkout.
+        probe = """
+import sys
+sys.modules['pydraw_network'] = None
+from pydraw import Screen
+try:
+    import pydraw.network
+except ModuleNotFoundError as error:
+    assert error.name == 'pydraw_network'
+    print(error)
+"""
+        result = subprocess.check_output([sys.executable, '-c', probe], text=True)
+        self.assertIn('pydraw[network]', result)
+
     def test_standalone_wildcard_matches_package(self):
         standalone = Path(__file__).resolve().parents[1] / 'compiled'
         # Keep the checkout and any installed pydraw package out of the import.

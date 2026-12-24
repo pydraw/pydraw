@@ -15,6 +15,20 @@ and a score that everyone agrees on.
 Already building a game? Jump to the [API reference](#api-reference) or
 [troubleshooting](#troubleshooting).
 
+## Installing multiplayer
+
+The core and multiplayer extension are separate distributions. While the
+alpha builds are local, install them together from the repository root
+in a virtual environment.
+
+```sh
+python3 -m pip install . ./pydraw_network
+```
+
+For installation from local wheels, see the [packaging guide](docs/network-packaging.md).
+Use the same imports with either installation. The single-file drawing
+download does not support multiplayer.
+
 ## Level 1. Shared movement
 
 Save this program as `cursors.py` in the repository root. Run
@@ -388,6 +402,7 @@ In a one-file game, the Room and anything it uses must appear above the first
 
 | What you see | What to check |
 | --- | --- |
+| `Multiplayer requires the optional pydraw-network package` | Install the extension in the same Python environment as the game. See [Installing multiplayer](#installing-multiplayer). |
 | `couldn't find a game` | Start the host first. Check the address and port. The TCP connection attempt has a five-second timeout. |
 | `game mismatch` | Use the same `game=` value in both programs. Close any previous game on that port or give the new game its own port. |
 | `protocol mismatch` | Update the host and all clients to compatible networking versions, then restart the game. The previous unversioned protocol cannot join a protocol 2 game. |
@@ -538,8 +553,9 @@ hostile-internet security remain game or application concerns.
 
 Games import [`pydraw.network`](pydraw/network.py). That module forwards the
 six public names and the dedicated server command to [`pydraw_network`](pydraw_network/).
-Both packages currently ship together. Importing `pydraw` alone leaves the
-networking implementation unloaded.
+The core distribution owns the wrapper. The optional `pydraw-network`
+distribution owns the implementation. Importing `pydraw` alone leaves
+networking unloaded.
 
 | Module | Responsibility |
 | --- | --- |
