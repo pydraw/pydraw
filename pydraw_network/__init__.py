@@ -10,6 +10,6 @@ from .client import Network
 from .room import Player, Room, action, event
 from .server import serve
 
-register_handler_names('playerjoin', 'playerquit', 'networkevent')
+register_handler_names('playerjoin', 'playerquit', 'networkevent', 'disconnected')
 
 __all__ = ['Network', 'Room', 'Player', 'action', 'event', 'serve']

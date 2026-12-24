@@ -1,5 +1,6 @@
 """Host a Room, manage connections and replicate authoritative state."""
 
+from collections import deque
 import json
 import select
 import socket
@@ -13,13 +14,13 @@ from pydraw.serial import encode as _encode_values, is_serializable
 
 from .protocol import (
     CONNECTION_TIMEOUT, DEFAULT_PORT, HANDSHAKE_TIMEOUT, HEARTBEAT_INTERVAL,
-    OWNER_PREFIX, RESYNC_COOLDOWN, SERVER_PREFIX, _Connection, _encode,
+    OWNER_PREFIX, RESYNC_COOLDOWN, SERVER_PREFIX, _Connection, _check_game, _encode,
 )
 from .room import (
-    BYTE_LIMIT, MESSAGE_LIMIT, REPLICATION_RATE, RESERVED, TICK_RATE,
+    BYTE_LIMIT, MESSAGE_LIMIT, REPLAY_LIMIT, REPLICATION_RATE, RESERVED, TICK_RATE,
     Player, Room, _as_room,
 )
-from .state import _readonly
+from .state import _Changes, _check_keys, _readonly, _track
 
 MAX_CATCHUP = 0.25      # largest dt passed to Room.tick()
 WINDOW = 32 << 10       # how far back zlib can refer; see _Server._body
@@ -27,9 +28,9 @@ VERIFY = 1.0            # seconds between full re-checks of the room's state, in
                         # case a change slipped past the tracking in _Tracked
 
 
-def serve(room, port: int = DEFAULT_PORT) -> None:
+def serve(room, port: int = DEFAULT_PORT, *, game: str = None) -> None:
     """Run a Room until interrupted."""
-    server = _Server(_as_room(room), port)
+    server = _Server(_as_room(room), port, game=game)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -37,7 +38,9 @@ def serve(room, port: int = DEFAULT_PORT) -> None:
 
 
 class _Server:
-    def __init__(self, room: Room, port: int, host: str = ''):
+    def __init__(self, room: Room, port: int, host: str = '', *, game: str = None):
+        _check_game(game)
+        self._game = game
         self._room = room
         self._port = port
         self._host = host
@@ -53,7 +56,10 @@ class _Server:
         # Canonical JSON shadows avoid deep copies and false ordering changes.
         self._world_shadow = {}   # world key -> JSON of the value last sent
         self._server_shadow = {}  # id -> JSON of the server slice last sent
-        self._replay = []         # kept events, resent to late joiners
+        self._replay = deque()    # immutable event bodies in delivery order
+        self._replay_bytes = 0
+        self._replay_limit = _byte_limit(
+            'replay_limit', getattr(room, 'replay_limit', REPLAY_LIMIT))
         self._reported = set()    # Room failures already printed, so we say each once
         self._running = False
         self._stop_requested = threading.Event()
@@ -216,6 +222,7 @@ class _Server:
         self._send_to(conn, {'t': 'hello', 'id': player_id,
                              'players': players,
                              'room': type(self._room).__name__,
+                             'game': self._game,
                              'replication_rate': self._replication_rate})
         conn.send_queued(sent_at=time.perf_counter())
 
@@ -237,14 +244,20 @@ class _Server:
         # join() completes before snapshots and announcements.
         player._joining = True
         try:
-            self._guarded('join()', self._room.join, player)
+            self._room.join(player)
+        except Exception:
+            self._report('join()')
+            self._send_to(conn, {'t': 'rejected', 'reason': 'Room.join() failed'})
+            conn.send_queued(sent_at=time.perf_counter())
+            self._drop(sock, announce=False)
+            return
         finally:
             player._joining = False
         if player_id in self._owner:
-            self._publish_player(player)
+            self._publish_player(player, snapshot_follows=True)
         self._resync(conn, forced=True)
-        for event in self._replay:
-            self._send_to(conn, event)
+        for body in self._replay:
+            conn.queue_body(body)
         connected = {'t': 'connected'}
         if player_id in self._owner:
             connected.update(slice=dict(self._owner[player_id]),
@@ -424,22 +437,33 @@ class _Server:
         reviewer = self._room._reviewers.get(name)
 
         if reviewer is not None:
-            verdict = self._guarded(f'@event({name!r})', reviewer,
-                                    self._room, player, data)
+            try:
+                verdict = reviewer(self._room, player, data)
+            except Exception:
+                self._report(f'@event({name!r})')
+                return
             if verdict is False:
-                return                          # the room refused it
+                return
             if isinstance(verdict, dict):
-                data = verdict                  # the room rewrote it
-            # Anything else, None included, passes it on as it arrived.
+                data = verdict
+            elif verdict is not None:
+                self._complain(f'@event({name!r}) must return a dict, False or None. Event dropped.')
+                return
+            _check_keys(data)
+            self._sync()
 
         out = {'t': 'event', 'player': player.id, 'name': name, 'data': data}
-        if message.get('keep'):
-            self._replay.append(out)
-        self._broadcast(out, skip=sock)
+        body = self._broadcast(out, skip=sock)
+        if message.get('keep') and body is not None:
+            self._replay.append(body)
+            self._replay_bytes += len(body)
+            while self._replay_bytes > self._replay_limit:
+                self._replay_bytes -= len(self._replay.popleft())
+                self._complain('Room.replay_limit reached. Oldest kept events are being discarded.')
 
     def _handle_own(self, sock, player: Player, proposed: dict,
                     generation: int = 0) -> None:
-        current = self._owner.get(player.id, {})
+        current = self._owner.get(player.id)
 
         # Validate client-owned data before the Room sees it.
         if not isinstance(proposed, dict):
@@ -451,25 +475,44 @@ class _Server:
                 or generation != self._generations.get(player.id)):
             return
 
-        # A broken accept() falls back to the default policy.
+        if current is None:
+            current = self._readonly_owner({})
+
+        # Only custom reviewers need mutation tracking. They may edit a nested
+        # value in place and return the very same proposal.
         try:
-            accepted = self._room.accept(player, proposed, current)
-        except Exception:                                    # noqa: BLE001
+            self._check_ownership(player, proposed)
+            accepted = proposed
+            correction = False
+            review = self._room.accept
+            if getattr(review, '__func__', None) is not Room.accept:
+                edits = _Changes()
+                candidate = _track(proposed, edits, None)
+                accepted = review(player, candidate, current)
+                if not isinstance(accepted, dict):
+                    raise InvalidArgumentError(
+                        'Room.accept() must return proposed, current or a corrected dictionary.')
+                # Assigning an unchanged coordinate in a clamp should not reset
+                # the sender's generation or interrupt remote interpolation.
+                correction = accepted is not candidate or (
+                    bool(edits.keys) and _canonical(accepted) != _canonical(proposed))
+                if correction and accepted is not current:
+                    self._validate_owner_replacement(player, accepted, 'reset')
+                else:
+                    self._check_ownership(player, accepted)
+        except Exception:
             self._report('accept()')
-            accepted = proposed
+            accepted = current
 
-        if not isinstance(accepted, dict):
-            # Do not replace a player's slice with a bad return value.
-            self._complain(
-                f'accept() returned {type(accepted).__name__} rather than a slice, '
-                f'so the write was let through -- return `proposed` to trust it or '
-                f'`current` to turn it down')
-            accepted = proposed
-
-        correction = accepted is not proposed
+        # A reset inside accept() supersedes the proposal being reviewed.
+        if generation != self._generations.get(player.id):
+            return
+        if accepted is current:
+            # Rejecting a first proposal must not publish a phantom player.
+            self._generations[player.id] += 1
+            self._send_owner_reset(player)
+            return
         if player.id not in self._owner:
-            if correction:
-                self._validate_owner_replacement(player, accepted, 'reset')
             self._owner[player.id] = self._readonly_owner(accepted)
             if correction:
                 self._generations[player.id] += 1
@@ -479,9 +522,7 @@ class _Server:
             self._reset_owner(player, accepted)
         else:
             self._owner[player.id] = self._readonly_owner(accepted)
-            # The owner already applied this slice locally.
-            self._broadcast({'t': 'set',
-                             'key': f'{OWNER_PREFIX}{player.id}',
+            self._broadcast({'t': 'set', 'key': f'{OWNER_PREFIX}{player.id}',
                              'value': self._owner[player.id]}, skip=sock)
 
     def _readonly_owner(self, value: dict):
@@ -509,10 +550,10 @@ class _Server:
             return
         updated = dict(self._owner[player.id])
         updated.update(fields)
+        self._validate_owner_replacement(player, updated, 'reset')
         self._reset_owner(player, updated)
 
     def _reset_owner(self, player: Player, slice_: dict) -> None:
-        self._validate_owner_replacement(player, slice_, 'reset')
         self._generations[player.id] += 1
         self._owner[player.id] = self._readonly_owner(slice_)
         self._send_owner_reset(player)
@@ -523,30 +564,35 @@ class _Server:
     def _send_owner_reset(self, player: Player) -> None:
         self._send_to(player._conn, {
             't': 'reset',
-            'slice': self._owner[player.id],
+            'slice': self._owner.get(player.id, {}),
+            'published': player.id in self._owner,
             'generation': self._generations[player.id],
         })
 
     @staticmethod
-    def _validate_owner_replacement(player: Player, value: dict,
-                                    method: str) -> None:
+    def _check_ownership(player: Player, value: dict) -> None:
         overlap = set(value) & set(player.state)
         if overlap:
             names = ', '.join(sorted(map(str, overlap)))
             raise InvalidArgumentError(
-                f'Player.{method}(): {names} already belong to player.state.'
+                f'Player {player.id}: {names} already belong to player.state.'
             )
+
+    def _validate_owner_replacement(self, player: Player, value: dict,
+                                    method: str) -> None:
+        self._check_ownership(player, value)
+        _check_keys(value)
         if _canonical(value) is None:
             raise InvalidArgumentError(
                 f'Player.{method}(): owner fields must be network values.'
             )
 
-    def _publish_player(self, player: Player) -> None:
+    def _publish_player(self, player: Player, snapshot_follows=False) -> None:
         """Publish one player's initial state before announcing their arrival."""
         sock = player._conn._sock
         self._publish(player.id, dict(player.state), self._server_shadow,
                       f'player {player.id} state',
-                      key=f'{SERVER_PREFIX}{player.id}', skip=sock)
+                      key=f'{SERVER_PREFIX}{player.id}', skip=sock if snapshot_follows else None)
         player._changes.take()
         self._broadcast({'t': 'set', 'key': f'{OWNER_PREFIX}{player.id}',
                          'value': self._owner[player.id]}, skip=sock)
@@ -580,6 +626,14 @@ class _Server:
         self._reported.add(signature)
         print(f'net: {message}', flush=True)
 
+    def _action_error(self, sock, message):
+        """Send a diagnostic to the student who called the action."""
+        conn = self._conns.get(sock)
+        if conn is None:
+            print(f'net: {message}', flush=True)
+        else:
+            self._send_to(conn, {'t': 'error', 'message': message})
+
     def _run_action(self, sock, player: Player, action, data: dict) -> None:
         if not isinstance(action, str) or action in RESERVED or action.startswith('_'):
             print(f'net: ignoring reserved/invalid action {action!r}', flush=True)
@@ -594,12 +648,12 @@ class _Server:
                 None,
             )
             if callable(hidden):
-                print(f'net: {action!r} is a Room method but not an action; add '
-                      f'@action above {action}() to expose it to net.call',
-                      flush=True)
-                return
-            print(f'net: no such action {action!r} on {type(self._room).__name__}',
-                  flush=True)
+                self._action_error(sock, f'{action!r} is a Room method. To call it remotely, '
+                                         f'add @action above {action}().')
+            else:
+                names = ', '.join(sorted(self._room._actions)) or '(none)'
+                self._action_error(sock, f'{type(self._room).__name__} has no action '
+                                         f'{action!r}. Available actions: {names}.')
             return
         method = getattr(self._room, action)
 
@@ -607,8 +661,7 @@ class _Server:
             announcement = method(player, **data)
         except TypeError as error:
             if error.__traceback__.tb_next is None:
-                print(f'net: action {action!r} rejected these arguments: {error}',
-                      flush=True)
+                self._action_error(sock, f'Action {action!r} rejected these arguments: {error}')
             else:
                 self._report(f'action {action!r}')
             return
@@ -618,6 +671,8 @@ class _Server:
 
         # Broadcast the Room's outcome, not the client's request.
         if isinstance(announcement, dict):
+            _check_keys(announcement)
+            self._sync()
             self._broadcast({'t': 'event', 'player': player.id,
                              'name': action, 'data': announcement}, skip=sock)
         elif announcement is not None:
@@ -647,7 +702,7 @@ class _Server:
                 self._broadcast({'t': 'del', 'key': key})
 
         for pid, player in self._players.items():
-            if pid not in self._owner:
+            if player._joining or pid not in self._owner:
                 continue
             if player._changes.take() or sweep:
                 self._publish(pid, dict(player.state), self._server_shadow,
@@ -687,7 +742,7 @@ class _Server:
 
     # -- sending ------------------------------------------------------------
 
-    def _broadcast(self, message: dict, skip=None) -> None:
+    def _broadcast(self, message: dict, skip=None):
         # Encode once for the room; each connection adds its sequence number.
         body = self._body(message)
         if body is None:
@@ -696,6 +751,7 @@ class _Server:
         for sock, conn in list(self._conns.items()):
             if sock is not skip and conn.established:
                 conn.queue_body(body, coalesce_key)
+        return body
 
     def _send_to(self, conn, message: dict) -> None:
         body = self._body(message)

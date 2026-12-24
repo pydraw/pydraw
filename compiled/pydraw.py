@@ -2065,7 +2065,7 @@ class Location:
     ``Location(y=20)``. An omitted keyword coordinate defaults to zero.
     """
 
-    __slots__ = ('_x', '_y')
+    __slots__ = ('_x', '_y', '_before_change')
 
     @classmethod
     def _raw(cls, x, y):
@@ -2076,6 +2076,7 @@ class Location:
         numbers. Not part of the public API.
         """
         location = cls.__new__(cls)
+        location._before_change = None
         location._x = x
         location._y = y
         return location
@@ -2099,6 +2100,7 @@ class Location:
     def __init__(self, *, x: float, y: float) -> None: ...
 
     def __init__(self, *args, **kwargs):
+        self._before_change = None
         # Fast path: Location(x, y) with two numbers is by far the most common
         # (and hottest) construction, so handle it before the general parsing.
         if len(args) == 2 and not kwargs:
@@ -2179,6 +2181,9 @@ class Location:
         :return: the location (after change)
         """
 
+        if self._before_change is not None:
+            self._before_change()
+
         # Hot paths: avoid tuple construction, keyword verification, and the
         # general parser for the overwhelmingly common complete-coordinate
         # forms used by animation loops.
@@ -2255,6 +2260,9 @@ class Location:
         :return: the location (after change)
         """
 
+        if self._before_change is not None:
+            self._before_change()
+
         # See move(): complete positional forms dominate sprite placement and
         # can update the two slots directly without allocating an intermediate
         # tuple or running keyword validation.
@@ -2304,6 +2312,8 @@ class Location:
     def x(self, new_x: float = None) -> float:
         """Get or set the horizontal coordinate."""
         if new_x is not None:
+            if self._before_change is not None:
+                self._before_change()
             self._x = new_x
 
         return self._x
@@ -2311,6 +2321,8 @@ class Location:
     def y(self, new_y: float = None) -> float:
         """Get or set the vertical coordinate."""
         if new_y is not None:
+            if self._before_change is not None:
+                self._before_change()
             self._y = new_y
 
         return self._y
@@ -4103,6 +4115,11 @@ class Screen:
             )
         self._frame_hooks.append(hook)
 
+    def remove_frame_hook(self, hook) -> None:
+        """Unregister a callback previously passed to on_frame()."""
+        if hook in self._frame_hooks:
+            self._frame_hooks.remove(hook)
+
     def update(self) -> None:
         """
         Process and present one complete frame.
@@ -4125,7 +4142,7 @@ class Screen:
             for event in self._backend.poll_events():
                 self._dispatch_input_event(event)
             self._apply_pending_scene()
-            for hook in self._frame_hooks:
+            for hook in tuple(self._frame_hooks):
                 hook()
             self._apply_pending_scene()
             self._update_scene()

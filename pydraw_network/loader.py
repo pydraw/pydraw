@@ -218,9 +218,9 @@ def _check_reachable(room_class, class_name, namespace, tree, origin, client) ->
 
 
 def _main(argv) -> None:
-    """`python -m pydraw.network module:RoomClass [port]`."""
+    """`python -m pydraw.network module:RoomClass [port] [game]`."""
     if not argv:
-        print('usage: python -m pydraw.network module:RoomClass [port]')
+        print('usage: python -m pydraw.network module:RoomClass [port] [game]')
         return
 
     target = argv[0]
@@ -239,4 +239,4 @@ def _main(argv) -> None:
         return
 
     print(f'serving {class_name} on port {port} -- press Ctrl+C to stop', flush=True)
-    serve(room_class, port)
+    serve(room_class, port, game=argv[2] if len(argv) > 2 else None)

@@ -1,6 +1,24 @@
 """Recursive tracked and read-only containers used by pydraw.network."""
 
-from pydraw.errors import PydrawError
+from pydraw.errors import InvalidArgumentError, PydrawError
+from pydraw.location import Location
+
+
+def _check_key(key):
+    if not isinstance(key, str):
+        raise InvalidArgumentError(
+            f'Network dictionary keys must be strings. Use str({key!r}) instead of {key!r}.')
+
+
+def _check_keys(value):
+    """Validate plain event data before JSON silently converts numeric keys."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _check_key(key)
+            _check_keys(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _check_keys(item)
 
 
 class _Changes:
@@ -26,9 +44,22 @@ class _Changes:
 
 def _track(value, changes: _Changes, key, refusal: str = None):
     """Wrap nested values for change tracking or read-only access."""
+    if type(value) is Location:
+        # Keep the exact type for drawing overloads and the wire codec. Each
+        # container owns its copy, so a clone remains freely movable.
+        location = value.clone()
+
+        def before_change():
+            if refusal is not None:
+                raise PydrawError(refusal)
+            changes.mark(key)
+
+        location._before_change = before_change
+        return location
     if isinstance(value, dict):
         tracked = _TrackedDict(changes, key, refusal)
         for inner_key, inner in value.items():
+            _check_key(inner_key)
             owner = inner_key if key is None else key
             dict.__setitem__(
                 tracked, inner_key,
@@ -56,10 +87,11 @@ def _readonly(value, refusal: str):
 class _TrackedDict(dict):
     """A dict that reports top-level changes or refuses writes."""
 
-    __slots__ = ('_changes', '_key', '_refusal')
+    __slots__ = ('_changes', '_key', '_refusal', '_validate')
 
-    def __init__(self, changes: _Changes, key, refusal: str = None):
+    def __init__(self, changes: _Changes, key, refusal: str = None, validate=None):
         dict.__init__(self)
+        self._validate = validate
         self._changes = changes
         self._key = key
         self._refusal = refusal
@@ -75,12 +107,15 @@ class _TrackedDict(dict):
         if self._changes is not None:
             self._changes.mark(self._owner(key))
 
+    def _prepare(self, key, value):
+        _check_key(key)
+        if self._validate is not None:
+            self._validate(key)
+        return _track(value, self._changes, self._owner(key), self._refusal)
+
     def __setitem__(self, key, value):
         self._writable()
-        dict.__setitem__(
-            self, key,
-            _track(value, self._changes, self._owner(key), self._refusal),
-        )
+        dict.__setitem__(self, key, self._prepare(key, value))
         self._mark(key)
 
     def __delitem__(self, key):
@@ -110,8 +145,11 @@ class _TrackedDict(dict):
 
     def update(self, *args, **kwargs):
         self._writable()
-        for key, value in dict(*args, **kwargs).items():
-            self[key] = value
+        prepared = {key: self._prepare(key, value)
+                    for key, value in dict(*args, **kwargs).items()}
+        dict.update(self, prepared)
+        for key in prepared:
+            self._mark(key)
 
     def clear(self):
         self._writable()
@@ -174,7 +212,7 @@ class _TrackedList(list):
 
     def extend(self, values):
         self._writable()
-        list.extend(self, (self._wrap(value) for value in values))
+        list.extend(self, [self._wrap(value) for value in values])
         self._mark()
 
     def remove(self, value):

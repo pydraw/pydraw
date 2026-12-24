@@ -3,12 +3,21 @@
 from pydraw.errors import InvalidArgumentError, PydrawError
 from pydraw.util import verify
 
-from .state import _Changes, _TrackedDict
+from .protocol import OWNER_PREFIX, SERVER_PREFIX
+from .state import _Changes, _TrackedDict, _check_keys, _readonly
 
 TICK_RATE = 30          # Room ticks per second
 REPLICATION_RATE = 60   # replication frames per second
 MESSAGE_LIMIT = 600     # incoming messages per player per second
 BYTE_LIMIT = 4 << 20    # incoming compressed bytes per player per second
+REPLAY_LIMIT = 2 << 20  # maximum encoded bytes of retained events per room
+_EMPTY_SLICE = _readonly({}, 'player.slice is read-only -- the connected player owns it.')
+
+
+def _world_key(key):
+    if key.startswith((OWNER_PREFIX, SERVER_PREFIX)):
+        raise InvalidArgumentError(
+            f'Room.state key {key!r} uses a reserved player: or server: prefix.')
 
 # Room methods unavailable to net.call().
 RESERVED = {'start', 'stop', 'join', 'leave', 'tick', 'accept',
@@ -61,9 +70,12 @@ class Room:
     #: Incoming compressed bytes allowed per player per second.
     byte_limit = BYTE_LIMIT
 
+    #: Encoded bytes of event history available to late joiners.
+    replay_limit = REPLAY_LIMIT
+
     def __init__(self):
         self._changes = _Changes()
-        self._state = _TrackedDict(self._changes, None)
+        self._state = _TrackedDict(self._changes, None, validate=_world_key)
         self.players = []
         self._server = None
 
@@ -75,11 +87,12 @@ class Room:
     @state.setter
     def state(self, value: dict) -> None:
         # Preserve tracking and publish removed keys.
-        verify(value, dict)
-        gone = set(self._state)
-        self._state = _TrackedDict(self._changes, None)
-        self._state.update(value)
-        self._changes.keys |= gone
+        if not isinstance(value, dict):
+            raise InvalidArgumentError('Room.state must be a dictionary.')
+        replacement = _TrackedDict(self._changes, None, validate=_world_key)
+        replacement.update(value)
+        self._changes.keys.update(self._state)
+        self._state = replacement
 
     def __init_subclass__(cls, **kwargs):
         """Collect decorated actions and event reviewers."""
@@ -138,6 +151,7 @@ class Room:
     def accept(self, player, proposed: dict, current: dict) -> dict:
         """
         Return proposed to accept, current to reject, or a new dict to correct.
+        In-place edits to proposed also correct the sending client.
         """
         return proposed
 
@@ -149,6 +163,8 @@ class Room:
     def broadcast(self, name: str, **data) -> None:
         """Send a transient event to every connected player."""
         verify(name, str)
+        _check_keys(data)
+        self._server._sync()
         self._server._broadcast({'t': 'event', 'name': name, 'data': data})
 
     def clear_kept_events(self) -> int:
@@ -156,6 +172,7 @@ class Room:
         replay = self._server._replay
         dropped = len(replay)
         replay.clear()
+        self._server._replay_bytes = 0
         return dropped
 
     def _bind(self, server) -> None:
@@ -168,10 +185,15 @@ class Player:
     def __init__(self, player_id: int, conn, server):
         self.id = player_id
         self._changes = _Changes()
-        self._state = _TrackedDict(self._changes, None)
+        self._state = _TrackedDict(self._changes, None, validate=self._server_key)
         self._conn = conn
         self._server = server
         self._joining = False
+
+    def _server_key(self, key):
+        if key in self.slice:
+            raise InvalidArgumentError(
+                f"player.state[{key!r}] belongs to the client. Use player.reset() to change it.")
 
     @property
     def state(self) -> dict:
@@ -180,16 +202,17 @@ class Player:
 
     @state.setter
     def state(self, value: dict) -> None:
-        verify(value, dict)
-        gone = set(self._state)
-        self._state = _TrackedDict(self._changes, None)
-        self._state.update(value)
-        self._changes.keys |= gone
+        if not isinstance(value, dict):
+            raise InvalidArgumentError('Player.state must be a dictionary.')
+        replacement = _TrackedDict(self._changes, None, validate=self._server_key)
+        replacement.update(value)
+        self._changes.keys.update(self._state)
+        self._state = replacement
 
     @property
     def slice(self) -> dict:
         """The player's last accepted, read-only owner slice."""
-        return self._server._owner.get(self.id, {})
+        return self._server._owner.get(self.id, _EMPTY_SLICE)
 
     def seed(self, **fields) -> None:
         """Publish the player's initial owner slice."""
@@ -202,7 +225,9 @@ class Player:
     def send(self, name: str, **data) -> None:
         """Send a transient event to this player if still connected."""
         verify(name, str)
+        _check_keys(data)
         if self._conn is not None and self._conn.alive:
+            self._server._sync()
             self._server._send_to(self._conn,
                                   {'t': 'event', 'name': name, 'data': data})
 

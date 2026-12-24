@@ -12,11 +12,11 @@ from .entities import _Entity, _Mine, _State
 from .interpolation import SMOOTH_SNAPSHOTS, _Interpolation
 from .protocol import (
     CONNECTION_TIMEOUT, DEFAULT_PORT, HANDSHAKE_TIMEOUT, OWNER_PREFIX,
-    RESYNC_COOLDOWN, SERVER_PREFIX, _Connection,
+    RESYNC_COOLDOWN, SERVER_PREFIX, _Connection, _check_game,
 )
 from .room import _as_room
 from .server import _Server
-from .state import _Changes, _readonly, _track
+from .state import _Changes, _check_keys, _readonly, _track
 
 OWN_RATE = 60           # client updates per second
 
@@ -26,8 +26,10 @@ class Network:
 
     def __init__(self, screen, host: str = 'localhost',
                  port: int = DEFAULT_PORT, room=None, rate: int = OWN_RATE,
-                 precision: dict = None):
+                 precision: dict = None, *, game: str = None):
         verify(host, str, port, int)
+        _check_game(game)
+        self._game = game
         if rate is not None and (not isinstance(rate, (int, float)) or rate <= 0):
             raise InvalidArgumentError(
                 f'Network: rate must be how many times a second to send your own '
@@ -87,7 +89,7 @@ class Network:
         self._expected = type(room).__name__ if room is not None else None
 
         if room is not None and host == 'localhost':
-            server = _Server(room, port)
+            server = _Server(room, port, game=game)
             try:
                 server.start_background()
                 self._host_server = server
@@ -105,6 +107,8 @@ class Network:
                 server.stop()
             raise
 
+        # Even an empty initial slice needs publishing unless join() seeded it.
+        self._mine_dirty = not self._mine_published
         # Nested writes mark the owned slice dirty.
         self._mine_changes = _Changes(
             lambda: setattr(self, '_mine_dirty', True)
@@ -116,7 +120,11 @@ class Network:
         self.mine = _Mine(self, self.id)
 
         # Pumped once per frame from inside screen.update(); see Screen.on_frame.
-        screen.on_frame(self._pump)
+        try:
+            screen.on_frame(self._pump)
+        except Exception:
+            self.close()
+            raise
 
     # -- what a game calls --------------------------------------------------
 
@@ -132,14 +140,19 @@ class Network:
         use ``net.mine`` for player-owned movement.
         """
         verify(action, str)
+        _check_keys(data)
+        # Actions depend on the caller's latest pose, even between rate ticks.
+        if self._mine_published and self._mine_dirty and self.connected():
+            self._publish(time.perf_counter())
         self._send({'t': 'call', 'action': action, 'data': data}, after_publish=True)
 
     def send(self, name: str, keep: bool = False, **data) -> None:
         """
         Send an event to every other player. ``keep=True`` replays it to late
-        joiners until the Room clears its kept events.
+        joiners while the event remains in the Room's replay history.
         """
         verify(name, str, keep, bool)
+        _check_keys(data)
         self._send({'t': 'event', 'name': name, 'data': data, 'keep': keep},
                    after_publish=True)
 
@@ -195,6 +208,10 @@ class Network:
         server, self._host_server = self._host_server, None
         if conn is not None:
             conn.close()
+            remove = getattr(self._screen, 'remove_frame_hook', None)
+            if remove is not None:
+                remove(self._pump)
+        self._pending_sends.clear()
         if server is not None:
             server.stop()
 
@@ -214,6 +231,11 @@ class Network:
             conn.timeout(HANDSHAKE_TIMEOUT)
             hello = conn.read_until(lambda m: m.get('t') == 'hello')
 
+            game = hello.get('game')
+            if game != self._game:
+                raise PydrawError(
+                    f'Network: game mismatch at {host}:{port}. The host uses '
+                    f'game={game!r} and this client uses game={self._game!r}.')
             serving = hello.get('room')
             if self._expected is not None and serving is not None \
                     and serving != self._expected:
@@ -235,7 +257,16 @@ class Network:
 
             # Commit the handshake and trigger join().
             conn.send({'t': 'ready'})
-            connected = conn.read_until(lambda m: m.get('t') == 'connected')
+            # Leave events queued for the first frame, when listen() has run.
+            while True:
+                message = conn.read_until(
+                    lambda m: m.get('t') in ('snapshot', 'connected', 'rejected'))
+                if message['t'] == 'rejected':
+                    raise PydrawError(f"Network: could not join. {message['reason']}.")
+                if message['t'] == 'connected':
+                    connected = message
+                    break
+                self._dispatch(message)
             seeded = connected.get('slice')
             if seeded is not None:
                 if not isinstance(seeded, dict):
@@ -268,41 +299,41 @@ class Network:
             return
         self._conn.send(message)
 
+    def _publish(self, now):
+        """Send the current owner state before any queued actions and events."""
+        slice_ = dict(self._owner[self.id])
+        for key, places in self._precision.items():
+            value = slice_.get(key)
+            if isinstance(value, float):
+                slice_[key] = round(value, places)
+        self._conn.send({'t': 'own', 'slice': slice_,
+                         'generation': self._generation})
+        self._mine_changes.keys.clear()
+        self._mine_dirty = False
+        self._mine_published = True
+        if self._rate is not None:
+            self._next_own = now + 1 / self._rate
+        for message in self._pending_sends:
+            self._conn.send(message)
+        self._pending_sends.clear()
+
     def _pump(self) -> None:
         """Once per frame: send my latest slice, then apply what has arrived."""
         if self._conn is None:
             return
 
-        # Send the latest complete owned slice at the configured rate.
         now = time.perf_counter()
-        if ((not self._mine_published or self._mine_dirty)
-                and (self._rate is None or now >= self._next_own)):
-            slice_ = dict(self._owner[self.id])
-            for key, places in self._precision.items():
-                value = slice_.get(key)
-                if isinstance(value, float):
-                    slice_[key] = round(value, places)
-            self._conn.send({'t': 'own', 'slice': slice_,
-                             'generation': self._generation})
-            self._mine_dirty = False
-            self._mine_published = True
-            if self._rate is not None:
-                self._next_own = now + 1 / self._rate
-            for message in self._pending_sends:
-                self._conn.send(message)
-            self._pending_sends.clear()
+        if self._mine_dirty and (self._rate is None or now >= self._next_own):
+            self._publish(now)
 
         try:
             arrived = self._conn.poll()
-        except (zlib.error, ValueError, ConnectionError) as error:
-            # A corrupt compressed stream cannot be recovered.
-            print(f'net: the connection stopped making sense ({error}); '
-                  f'disconnected', flush=True)
-            self._disconnect()
+        except (zlib.error, ValueError, OSError) as error:
+            self._disconnect(f'connection error ({error})')
             return
 
         if not self._conn.alive:
-            self._disconnect()
+            self._disconnect('connection closed')
             return
 
         smoothing = self._interpolation.enabled
@@ -310,6 +341,8 @@ class Network:
             self._interpolation.begin_frame(arrived)
         for message in arrived:
             self._dispatch(message)
+            if self._conn is None:  # a game callback closed the connection
+                return
         if smoothing:
             self._interpolation.finish_frame()
 
@@ -317,14 +350,15 @@ class Network:
             self._ask_to_resync()     # still nothing back -- ask again when due
 
         if time.perf_counter() - self._conn.last_received_at > CONNECTION_TIMEOUT:
-            print('net: the server stopped responding; disconnected', flush=True)
-            self._disconnect()
+            self._disconnect('server stopped responding')
 
-    def _disconnect(self) -> None:
-        """Forget and close the current transport once."""
-        conn, self._conn = self._conn, None
-        if conn is not None:
-            conn.close()
+    def _disconnect(self, reason: str) -> None:
+        """Notify the game once, after releasing the connection and frame hook."""
+        self.close()
+        if 'disconnected' in self._screen.registry:
+            self._handler('disconnected', reason)
+        else:
+            print(f'net: {reason}. Disconnected.', flush=True)
 
     def _dispatch(self, message: dict) -> None:
         kind = message.get('t')
@@ -340,6 +374,8 @@ class Network:
 
         if kind == 'ping':
             self._send({'t': 'pong'})
+        elif kind == 'error':
+            print(f"Network: {message['message']}", flush=True)
         elif kind == 'set':
             self._apply(message['key'], message['value'], frame_at, frame_number,
                         reset=bool(message.get('reset')))
@@ -428,8 +464,9 @@ class Network:
         self._owner[self.id] = _track(
             slice_, self._mine_changes, None
         )
+        self._mine_changes.keys.clear()
         self._mine_dirty = False
-        self._mine_published = True
+        self._mine_published = message.get('published', True)
 
     def _remove(self, key: str) -> None:
         if key.startswith(OWNER_PREFIX):

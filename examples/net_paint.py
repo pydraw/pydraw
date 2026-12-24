@@ -1,4 +1,4 @@
-"""Shared paint with no custom Room.
+"""Shared paint with replay for late joiners.
 
 Players send drawing events and display the events they receive.
 
@@ -26,10 +26,18 @@ color_index, width_index = 0, 1
 active = {}     # player id -> current pen
 strokes = {}    # player id -> finished pens
 
+
+class Paint(Room):
+    @event('clear')
+    def clear_canvas(self, player, data):
+        # New players only need strokes drawn since the last clear.
+        self.clear_kept_events()
+
+
 screen = Screen(800, 600, 'Shared Paint')
 screen.color(Color('white'))
 
-net = Network(screen, HOST, room=Room)
+net = Network(screen, HOST, room=Paint)
 
 screen.title(f'Shared Paint -- player {net.id}')
 Text(screen, f'You are player {net.id}', 10, 10, Color('black'), size=18)
@@ -78,7 +86,7 @@ def apply(pid, name, data):
 def do(name, **data):
     """Draw locally and tell everyone else."""
     apply(net.id, name, data)
-    net.send(name, keep=True, **data)
+    net.send(name, keep=(name != 'clear'), **data)
 
 
 def networkevent(name, data, sender):

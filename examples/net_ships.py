@@ -42,7 +42,7 @@ def heading(a):
 screen = Screen(WIDTH, HEIGHT, 'Asteroids PvP')
 screen.color(Color('black'))
 
-net = Network(screen, HOST, room=Room)
+net = Network(screen, HOST, room=Room, game='ships')
 net.smooth('x', 'y')
 net.smooth_angle('a')
 

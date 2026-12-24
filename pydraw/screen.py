@@ -686,6 +686,11 @@ class Screen:
             )
         self._frame_hooks.append(hook)
 
+    def remove_frame_hook(self, hook) -> None:
+        """Unregister a callback previously passed to on_frame()."""
+        if hook in self._frame_hooks:
+            self._frame_hooks.remove(hook)
+
     def update(self) -> None:
         """
         Process and present one complete frame.
@@ -708,7 +713,7 @@ class Screen:
             for event in self._backend.poll_events():
                 self._dispatch_input_event(event)
             self._apply_pending_scene()
-            for hook in self._frame_hooks:
+            for hook in tuple(self._frame_hooks):
                 hook()
             self._apply_pending_scene()
             self._update_scene()

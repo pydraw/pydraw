@@ -23,7 +23,7 @@ from pydraw.network import *
 HOST = sys.argv[1] if len(sys.argv) > 1 else 'localhost'
 
 screen = Screen(800, 600, 'Multiplayer Dots')
-net = Network(screen, HOST, room=Room)
+net = Network(screen, HOST, room=Room, game='dots')
 net.mine.update(x=400, y=300)
 net.smooth('x', 'y')
 
@@ -75,6 +75,11 @@ From another computer, pass the host computer's address:
 python3 dots.py 192.168.1.20
 ```
 
+Use the same optional `game` name in every copy. It keeps a Dots client from
+joining a different game that also uses `Room` on the same port. If the host
+sets a name, clients must supply it too. The TCP connection attempt has a
+five-second timeout.
+
 The main pattern is simply:
 
 ```python
@@ -96,7 +101,21 @@ Every network value has one writer:
 
 A client might own `x`, `y`, and `angle`, while the Room owns `health`. Client
 code reads all four fields from the same entity. Remote and server-managed fields
-are read-only, including nested dictionaries and lists.
+are read-only, including nested dictionaries, lists and `Location` objects.
+Fields set in `join()` are available as soon as `Network(...)` returns.
+Once a client owns a field, the Room can correct it with `player.reset()`.
+
+Network state stores its own copy of a location. Move the stored value to
+share a change with the other players.
+
+```python
+net.mine['position'] = Location(10, 15)
+net.mine['position'].move(5, 0)
+```
+
+Use string keys in network dictionaries, even inside lists. For example,
+write `scores[str(player.id)] = 10`. The top-level keys of `Room.state`
+reserve the prefixes `player:` and `server:` for player data.
 
 ## Publishing and lifecycle
 
@@ -110,10 +129,18 @@ def playerjoin(player_id):
 
 def playerquit(player_id):
     print('left:', player_id)
+
+
+def disconnected(reason):
+    print('Lost connection:', reason)
 ```
 
 `net.players` contains your id and visible remote player ids. `net.others()` yields
 only remote players whose owner state is ready to read.
+
+`disconnected` runs once if your own connection fails. Without this handler,
+the reason appears in the terminal. Calling `net.close()` yourself is safe
+inside a callback and skips this notification.
 
 ## Events
 
@@ -135,7 +162,10 @@ is used to replay them to later joiners:
 net.send('line', keep=True, x=100, y=80)
 ```
 
-The Room can discard that replay history with `clear_kept_events()`.
+The Room keeps up to 2 MiB of encoded events by default. When the history
+fills up, the Room warns and discards the oldest events. Use shared state
+for information every new player needs. The paint example calls
+`self.clear_kept_events()` when someone clears the canvas.
 
 ## Smoothing
 
@@ -210,7 +240,13 @@ net.call('respawn')
 ```
 
 An action runs later on the server. Returning a dictionary announces its result to
-the other clients through `networkevent`; returning nothing keeps it private.
+the other clients through `networkevent`. Returning nothing keeps it private.
+
+If you move and call `net.call('fire')` in the same frame, the client sends
+your movement first, even between scheduled updates. Calls made before your
+first publication wait for it. The Room sends state changes before announcing
+the action result. Check the calling client's terminal for an unknown action,
+a missing `@action` decorator or incorrect arguments.
 
 ### `player.seed()`
 
@@ -236,8 +272,11 @@ def accept(self, player, proposed, current):
 - Return `current` to reject it.
 - Return another dictionary to correct it.
 
-The library checks object identity instead of deep-comparing state. Returning
-`proposed` keeps ordinary updates inexpensive even when it is large.
+You can also edit `proposed` in place and return it. For example,
+`proposed['x'] = max(0, proposed['x'])` corrects the sender and every observer.
+If the reviewer raises an exception or returns an invalid value, the Room
+keeps the last accepted state. After a rejected first update, the player stays
+hidden until the client writes again and the Room accepts the update.
 
 ### `player.reset()`
 
@@ -270,7 +309,8 @@ player.send('warning', message='Return to the arena')
 ```
 
 An `@event` reviewer returns a dictionary to replace the event, `False` to block
-it, or nothing to relay it unchanged.
+it, or nothing to relay it unchanged. An exception or an invalid return value
+drops the event. If `join()` raises an exception, the Room refuses the connection.
 
 ## API reference
 
@@ -313,6 +353,7 @@ class Game(Room):
     replication_rate = 60
     message_limit = 600
     byte_limit = 4 << 20
+    replay_limit = 2 << 20
 
 net = Network(screen, HOST, room=Game, rate=30,
               precision={'x': 2, 'y': 2, 'angle': 1})
@@ -338,6 +379,10 @@ Normally the first graphical client hosts. The same Room can run without a windo
 ```sh
 python3 -m pydraw.network my_game:Arena
 ```
+
+For a named game, pass the port and name after the Room, as in
+`python3 -m pydraw.network my_game:Arena 5005 arena`. In Python, use
+`serve(Arena, port=5005, game='arena')` and connect with `game='arena'`.
 
 In a one-file game, the Room and anything it uses must appear above the first
 `Screen` or `Network`. A Room can also live in its own module.
@@ -385,7 +430,7 @@ registers its callbacks on import. Backends only receive platform input names.
 
 ## Examples
 
-- [`net_paint.py`](examples/net_paint.py): events with no custom Room.
+- [`net_paint.py`](examples/net_paint.py): drawing events and clearing replay history.
 - [`net_tag.py`](examples/net_tag.py): player-owned state.
 - [`net_pong.py`](examples/net_pong.py): server-owned state and actions.
 - [`net_ships.py`](examples/net_ships.py): a trust-based multiplayer game.

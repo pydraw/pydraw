@@ -6,6 +6,7 @@ import socket
 import time
 import zlib
 
+from pydraw.errors import InvalidArgumentError
 from pydraw.serial import decode as _decode_values, encode as _encode_values
 
 
@@ -47,6 +48,11 @@ class _FramedMessage(dict):
         self._frame_time = frame_time
 
 
+def _check_game(game):
+    if game is not None and (not isinstance(game, str) or not game.strip()):
+        raise InvalidArgumentError('Network: game must be a non-empty string.')
+
+
 class _Connection:
     """Turn one TCP byte stream into complete compressed JSON messages."""
 
@@ -81,6 +87,7 @@ class _Connection:
     def connect(cls, host: str, port: int) -> '_Connection':
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
+            sock.settimeout(HANDSHAKE_TIMEOUT)
             sock.connect((host, port))
         except OSError:
             sock.close()

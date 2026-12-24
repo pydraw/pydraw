@@ -144,8 +144,7 @@ class _Mine(_Entity):
         incoming = dict(*args, **kwargs)
         for key in incoming:
             self._server_managed(key)       # refuse before making a partial update
-        for key, value in incoming.items():
-            self[key] = value
+        self._owned().update(incoming)
 
     def setdefault(self, key, default=None):
         if key in self:

@@ -501,7 +501,7 @@ class HandlerDispatchTest(unittest.TestCase):
         self.assertEqual(events[-1], ('leave', second.id))
 
 
-class PublicationTest(unittest.TestCase):
+class PublicationFixture(unittest.TestCase):
     """Client lifecycle begins when the first owner slice is published."""
 
     def setUp(self):
@@ -533,6 +533,8 @@ class PublicationTest(unittest.TestCase):
                 screen.update()
             time.sleep(1 / 120)
 
+
+class PublicationTest(PublicationFixture):
     def test_first_frame_publishes_even_an_empty_slice(self):
         server = self.server()
         events = []
@@ -581,10 +583,10 @@ class PublicationTest(unittest.TestCase):
             server,
             playerjoin=lambda pid: seen.append(dict(first.others())[pid]._merged()),
         )
-        self.assertEqual(dict(first.mine), {'x': 20, 'y': 30})
+        self.assertEqual(dict(first.mine), {'x': 20, 'y': 30, 'hp': 100})
 
         _, second = self.join(server)
-        self.assertEqual(dict(second.mine), {'x': 20, 'y': 30})
+        self.assertEqual(dict(second.mine), {'x': 20, 'y': 30, 'hp': 100})
         self.pump([first_screen])
 
         self.assertEqual(seen, [{'x': 20, 'y': 30, 'hp': 100}])
@@ -602,6 +604,228 @@ class PublicationTest(unittest.TestCase):
 
         self.assertEqual(dict(first.others())[second.id]._merged(),
                          {'x': 10, 'y': 15})
+
+
+class AuthorityTest(PublicationFixture):
+    """Exercise both ends of ownership and delivery on real connections."""
+
+    def test_unpublished_slice_is_already_read_only(self):
+        server = self.server()
+        _, net = self.join(server)
+        player = server._room.player(net.id)
+        with self.assertRaisesRegex(PydrawError, 'read-only'):
+            player.slice['x'] = 10
+        self.assertNotIn(net.id, server._owner)
+
+    def test_invalid_game_name_rejected_by_both_ends(self):
+        with self.assertRaisesRegex(InvalidArgumentError, 'game'):
+            Network(FakeScreen(), game='  ')
+        with self.assertRaisesRegex(InvalidArgumentError, 'game'):
+            _Server(Room(), 0, game='  ')
+
+    def test_client_rejects_bad_keys_before_mutating_or_queuing(self):
+        server = self.server()
+        _, net = self.join(server)
+        with self.assertRaisesRegex(InvalidArgumentError, 'strings'):
+            net.mine.update(x=1, path=[{2: 3}])
+        self.assertEqual(dict(net.mine), {})
+        with self.assertRaises(InvalidArgumentError):
+            net.mine[1] = 'a'
+        with self.assertRaises(InvalidArgumentError):
+            net.call('test', labels={1: 2})
+        with self.assertRaises(InvalidArgumentError):
+            net.send('test', labels={1: 2})
+        self.assertEqual(net._pending_sends, [])
+
+    def test_unknown_action_is_reported_to_caller(self):
+        class Game(Room):
+            @action
+            def fire(self, player):
+                pass
+
+        server = self.server(Game())
+        screen, net = self.join(server)
+        net.call('shoot')
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.pump([screen], 15)
+        self.assertIn("has no action 'shoot'. Available actions: fire", output.getvalue())
+
+    def test_unchanged_clamp_does_not_reset_the_timeline(self):
+        class Game(Room):
+            def accept(self, player, proposed, current):
+                proposed['x'] = min(10, proposed['x'])
+                return proposed
+
+        server = self.server(Game())
+        screen, net = self.join(server)
+        net.mine['x'] = 5
+        self.pump([screen], 15)
+        self.assertEqual(server._owner[net.id]['x'], 5)
+        self.assertEqual(server._generations[net.id], 0)
+
+    def test_in_place_corrections_reach_everyone_including_the_sender(self):
+        class Clamp(Room):
+            def accept(self, player, proposed, current):
+                if 'x' in proposed:
+                    proposed['x'] = min(proposed['x'], 100)
+                    proposed['path'][0].x(50)
+                return proposed
+
+        server = self.server(Clamp())
+        a, owner = self.join(server)
+        b, remote = self.join(server)
+        owner.mine.update(x=250, path=[Location(5, 0)])
+        self.pump([a, b], 20)
+        for state in (owner.mine, server._owner[owner.id], dict(remote.others())[owner.id]):
+            self.assertEqual(state['x'], 100)
+            self.assertEqual(state['path'][0], Location(50, 0))
+
+    def test_initial_snapshot_prevents_overlaps_on_both_sides(self):
+        class Game(Room):
+            def start(self):
+                self.state['round'] = 1
+
+            def join(self, player):
+                player.state['hp'] = 100
+
+        server = self.server(Game())
+        screen, net = self.join(server)
+        self.assertEqual(net.state['round'], 1)
+        self.assertEqual(net.mine['hp'], 100)
+        with self.assertRaisesRegex(PydrawError, 'hp'):
+            net.mine.update(x=2, hp=0)
+        self.assertNotIn('x', net.mine)
+        net.mine['x'] = 1
+        self.pump([screen], 15)
+        player = server._room.player(net.id)
+        with self.assertRaisesRegex(InvalidArgumentError, 'belongs to the client'):
+            player.state = {'x': 7}
+        self.assertEqual(player.state, {'hp': 100})
+
+        # Bypass client-side checks to verify the Room enforces the same rule.
+        net._conn.send({'t': 'own', 'slice': {'x': 9, 'hp': 0}, 'generation': 0})
+        self.pump([screen], 15)
+        self.assertEqual(player.slice, {'x': 1})
+        self.assertEqual(net.mine['hp'], 100)
+        self.assertEqual(net._generation, 1)
+        player.reset(x=3)
+        self.pump([screen], 15)
+        self.assertEqual(net.mine['x'], 3)
+
+    def test_nested_locations_are_owned_and_tracked(self):
+        class Game(Room):
+            def start(self):
+                self.state['point'] = Location(1, 2)
+
+            def join(self, player):
+                player.state['spawn'] = Location(0, 0)
+
+        server = self.server(Game())
+        a, owner = self.join(server)
+        original = Location(10, 15)
+        owner.mine['path'] = [{'at': original}]
+        original.move(100, 0)
+        self.pump([a], 15)
+        b, remote = self.join(server)
+        point = owner.mine['path'][0]['at']
+        self.assertIs(type(point), Location)
+        self.assertEqual(point, (10, 15))
+        for change in (lambda p: p.move(5, 0), lambda p: p.moveto(12, 5),
+                       lambda p: p.x(8), lambda p: p.y(7)):
+            change(point)
+            self.assertTrue(owner._mine_dirty)
+            self.pump([a, b], 12)
+            other = dict(remote.others())[owner.id]['path'][0]['at']
+            self.assertEqual(other, point)
+            for frozen in (other, owner.state['point'], owner.mine['spawn'],
+                           server._room.player(owner.id).slice['path'][0]['at']):
+                with self.assertRaisesRegex(PydrawError, 'read-only'):
+                    change(frozen)
+                change(frozen.clone())
+
+    def test_action_observes_pending_motion_and_event_observes_action_state(self):
+        class Game(Room):
+            def join(self, player):
+                player.seed(x=0)
+
+            @action
+            def fire(self, player):
+                self.state['shot'] = player.slice['x']
+                player.state['score'] = 1
+                return {'x': player.slice['x']}
+
+        server = self.server(Game())
+        a, owner = self.join(server)
+        seen = []
+
+        def on_event(name, data, sender):
+            seen.append((data['x'], watcher.state.get('shot'),
+                         dict(watcher.others())[sender].get('score')))
+
+        b, watcher = self.join(server, networkevent=on_event)
+        owner._next_own = time.perf_counter() + 60
+        owner.mine['x'] = 7
+        owner.call('fire')
+        self.pump([a, b], 20)
+        self.assertEqual(seen, [(7, 7, 1)])
+
+    def test_failed_join_never_publishes_a_player(self):
+        class Broken(Room):
+            def join(self, player):
+                player.seed(x=2)
+                raise ValueError('no spawn')
+
+        server = self.server(Broken())
+        with self.assertRaisesRegex(PydrawError, 'join'):
+            self.join(server)
+        LifecycleTest.wait_until(lambda: not server._players)
+        self.assertFalse(server._owner)
+        self.assertTrue(server._running)
+
+    def test_failed_event_review_neither_relays_nor_replays(self):
+        class Chat(Room):
+            @event('chat')
+            def review(self, player, data):
+                raise ValueError('missing field')
+
+        server = self.server(Chat())
+        a, sender = self.join(server)
+        events = []
+        b, _ = self.join(server, networkevent=lambda name, *_: events.append(name))
+        sender.send('chat', keep=True)
+        sender.send('wave')
+        self.pump([a, b], 20)
+        self.assertEqual(events, ['wave'])
+        self.assertFalse(server._replay)
+
+    def test_game_identifier_checked_before_join(self):
+        port = free_port()
+        host = Network(FakeScreen(), port=port, room=Room, game='tag')
+        self.addCleanup(host.close)
+        with self.assertRaisesRegex(PydrawError, 'game mismatch'):
+            Network(FakeScreen(), port=port, room=Room, game='ships')
+        peer = Network(FakeScreen(), port=port, game='tag')
+        self.addCleanup(peer.close)
+        self.assertEqual(len(host._host_server._players), 2)
+
+    def test_replay_budget_discards_oldest_and_clear_resets_budget(self):
+        class SmallRoom(Room):
+            replay_limit = 100
+
+        server = self.server(SmallRoom())
+        screen, sender = self.join(server)
+        for i in range(3):
+            sender.send('wave', keep=True, index=i)
+        self.pump([screen], 15)
+        heard = []
+        other, _ = self.join(server, networkevent=lambda n, d, s: heard.append(d['index']))
+        self.assertEqual(heard, [])
+        other.update()
+        self.assertEqual(heard, [2])
+        self.assertLessEqual(server._replay_bytes, 100)
+        self.assertEqual(server._room.clear_kept_events(), 1)
+        self.assertEqual(server._replay_bytes, 0)
 
 
 class OwnerResetTest(unittest.TestCase):
@@ -1146,6 +1370,25 @@ class TrackedStateTest(unittest.TestCase):
     def written(self):
         """The top-level keys changed since the last time we looked."""
         return self.room._changes.take()
+
+    def test_invalid_keys_are_rejected_before_any_changes(self):
+        self.room.state['a'] = 1
+        for key in (1, 'server:1', 'player:2'):
+            with self.assertRaises(InvalidArgumentError):
+                self.room.state.update({'a': 2, key: 3})
+        with self.assertRaisesRegex(InvalidArgumentError, 'strings'):
+            self.room.state = {'nested': [{1: 7}]}
+        self.assertEqual(self.room.state, {'a': 1})
+        self.room.state['list'] = []
+        with self.assertRaises(InvalidArgumentError):
+            self.room.state['list'].extend([0, {1: 7}])
+        self.assertEqual(self.room.state['list'], [])
+
+    def test_room_location_mutations_mark_the_root_key(self):
+        self.room.state['path'] = [Location(1, 2)]
+        self.written()
+        self.room.state['path'][0].moveto(3, 4)
+        self.assertEqual(self.written(), {'path'})
 
     def test_a_new_key_is_noticed(self):
         self.room.state['score'] = 0
@@ -2704,60 +2947,49 @@ class ReplicationBatchTest(unittest.TestCase):
         self.assertAlmostEqual(server._replication_interval, 1 / 20)
 
 
-class BrokenAcceptTest(unittest.TestCase):
-    """
-    accept() sits on the path of every movement every player makes, so whatever it
-    gets wrong has to cost the anti-cheat rather than the game.
-    """
+class BrokenAcceptTest(PublicationFixture):
+    """A broken rule rejects a write without stopping the room."""
 
-    class Exploding(Room):
-        def accept(self, player, proposed, current):
-            raise KeyError('a bug in the anti-cheat')
+    def test_error_missing_return_and_invalid_correction_keep_the_last_pose(self):
+        class Game(Room):
+            def join(self, player):
+                player.state['hp'] = 100
+                player.seed(x=1)
 
-    class Forgetful(Room):
-        def accept(self, player, proposed, current):
-            pass                                         # meant to return proposed
+            def accept(self, player, proposed, current):
+                if proposed['x'] == 2:
+                    raise ValueError('bad movement')
+                if proposed['x'] == 3:
+                    proposed['x'] = 100
+                    return None
+                if proposed['x'] == 4:
+                    return {'hp': 0}
+                return proposed
 
-    class ForgetfulClamp(Room):
-        def accept(self, player, proposed, current):
-            proposed['x'] = min(proposed['x'], 100)      # clamped it in place, then
-                                                         # forgot to return anything
-
-    def move(self, room_class):
-        """Send one owned write and report what the server stored for that player."""
-        server = _Server(room_class(), free_port())
-        server.start_background()
-        try:
-            screen = FakeScreen()
-            net = Network(screen, 'localhost', server._port)
-            net.mine['x'], net.mine['y'] = 250, 30
-
-            deadline = time.perf_counter() + 2
-            while time.perf_counter() < deadline and not server._owner.get(net.id):
-                screen.update()
-                time.sleep(1 / 60)
-
-            stored = dict(server._owner.get(net.id, {}))
+        server = self.server(Game())
+        screen, net = self.join(server)
+        for x in (2, 3, 4, 5):
+            net.mine['x'] = x
+            self.pump([screen], 15)
+            expected = 5 if x == 5 else 1
+            self.assertEqual(net.mine['x'], expected)
+            self.assertEqual(server._owner[net.id], {'x': expected})
             self.assertTrue(net.connected())
             self.assertTrue(server._running)
-            net.close()
-            return stored
-        finally:
-            server.stop()
 
-    def test_a_raising_accept_lets_the_write_through(self):
-        self.assertEqual(self.move(self.Exploding), {'x': 250, 'y': 30})
+    def test_first_rejection_waits_for_a_valid_publication(self):
+        class Game(Room):
+            def accept(self, player, proposed, current):
+                return proposed if 'x' in proposed else current
 
-    def test_an_accept_that_forgets_to_return_lets_the_write_through(self):
-        """Storing None would erase the slice and the player would vanish."""
-        self.assertEqual(self.move(self.Forgetful), {'x': 250, 'y': 30})
-
-    def test_falling_back_keeps_edits_made_to_proposed_in_place(self):
-        """
-        The fallback is `proposed` itself, not a copy of what arrived -- so an
-        accept() that clamped in place and then forgot to return still clamps.
-        """
-        self.assertEqual(self.move(self.ForgetfulClamp), {'x': 100, 'y': 30})
+        server = self.server(Game())
+        screen, net = self.join(server)
+        self.pump([screen], 15)
+        self.assertNotIn(net.id, server._owner)
+        self.assertEqual(net._generation, 1)
+        net.mine['x'] = 3
+        self.pump([screen], 15)
+        self.assertEqual(server._owner[net.id], {'x': 3})
 
 
 class ValueSerializationTest(unittest.TestCase):
@@ -3171,6 +3403,40 @@ class NetworkIntegrationTest(unittest.TestCase):
 
         self.assertEqual(received, [('wave', {'color': Color('green')}, peer.id)])
         self.assertEqual(dict(host.others())[peer.id]['x'], 12)
+
+    def test_closing_inside_a_handler_detaches_without_skipping_other_hooks(self):
+        host = Network(self.screen, port=free_port(), room=Room)
+        self.addCleanup(host.close)
+        seen = []
+
+        def on_event(name, data, sender):
+            seen.append(name)
+            host.close()
+
+        self.screen.registry['networkevent'] = on_event
+        self.screen.on_frame(lambda: seen.append('other hook'))
+        host.smooth('x')
+        messages = [{'t': 'event', 'name': name, 'data': {}} for name in ('done', 'late')]
+        with patch.object(host._conn, 'poll', return_value=messages):
+            self.screen.update()
+        self.screen.update()
+        self.assertNotIn(host._pump, self.screen._frame_hooks)
+        self.assertEqual(seen, ['done', 'other hook', 'other hook'])
+
+    def test_lost_connection_notifies_once_and_detaches(self):
+        server = _Server(Room(), free_port())
+        server.start_background()
+        self.addCleanup(server.stop)
+        net = Network(self.screen, port=server._port)
+        self.addCleanup(net.close)
+        reasons = []
+        self.screen.registry['disconnected'] = reasons.append
+        server.stop()
+        for _ in range(10):
+            self.screen.update()
+            time.sleep(0.01)
+        self.assertEqual(len(reasons), 1)
+        self.assertNotIn(net._pump, self.screen._frame_hooks)
 
     def test_a_handler_bug_reaches_the_programmer(self):
         def broken():

@@ -32,7 +32,7 @@ HOST = sys.argv[1] if len(sys.argv) > 1 else 'localhost'
 screen = Screen(WIDTH, HEIGHT, 'Tag')
 screen.color(Color('gray20'))
 
-net = Network(screen, HOST, room=Room)
+net = Network(screen, HOST, room=Room, game='tag')
 net.smooth('x', 'y')
 
 net.mine['x'] = random.randint(SIZE, WIDTH - SIZE)
