@@ -46,7 +46,7 @@ from pydraw_network.server import MAX_CATCHUP, VERIFY, _Server, _canonical, _uns
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(TESTS_DIR)
-EXAMPLES_DIR = os.path.join(REPO_ROOT, 'examples')
+EXAMPLES_DIR = os.path.join(REPO_ROOT, 'examples', 'network')
 
 
 def free_port():
@@ -4166,7 +4166,7 @@ class CommandLineTest(unittest.TestCase):
             process.stdout.close()
 
     def test_serves_the_ships_demo(self):
-        self.assert_serves('net_ships_v2:Arena', EXAMPLES_DIR)
+        self.assert_serves('examples.network.net_ships_v2:Arena', REPO_ROOT)
 
     def test_serves_the_pong_demo(self):
         self.assert_serves('net_pong:Pong', EXAMPLES_DIR)

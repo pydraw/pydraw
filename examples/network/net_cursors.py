@@ -1,6 +1,6 @@
 """Run twice and move the mouse. Your dot is blue, other players are orange.
 
-From the repository root, run python3 -m examples.net_cursors in two terminals.
+From the repository root, run python3 -m examples.network.net_cursors in two terminals.
 """
 
 import sys

@@ -1,6 +1,6 @@
 """Click the gold coin. Only the first hit on each coin earns a point.
 
-From the repository root, run python3 -m examples.net_collect in two terminals.
+From the repository root, run python3 -m examples.network.net_collect in two terminals.
 """
 
 import sys

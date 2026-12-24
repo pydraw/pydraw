@@ -4,8 +4,8 @@ Each client owns its position and trusts tag events from other players.
 
 Run from the repository root. Replace the example IP with the host address.
 
-    python3 -m examples.net_tag            # hosts + plays
-    python3 -m examples.net_tag 192.168.1.20  # joins
+    python3 -m examples.network.net_tag            # hosts + plays
+    python3 -m examples.network.net_tag 192.168.1.20  # joins
 
 WASD or the arrows to run; if you are IT, touch somebody to pass it on.
 """

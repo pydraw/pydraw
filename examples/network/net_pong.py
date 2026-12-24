@@ -5,10 +5,10 @@ The Room owns the ball, score, and paddles. Clients request paddle movement.
 Run from the repository root. Replace the example IP with the host address.
 
     # player 1 hosts and plays the LEFT paddle
-    python3 -m examples.net_pong
+    python3 -m examples.network.net_pong
 
     # player 2 connects and plays the RIGHT paddle
-    python3 -m examples.net_pong 192.168.1.20
+    python3 -m examples.network.net_pong 192.168.1.20
 
 Move your paddle with the mouse. Extra players just watch.
 """

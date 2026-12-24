@@ -6,11 +6,11 @@ and a score that everyone agrees on.
 
 | Level | Learn | Try |
 | --- | --- | --- |
-| [1. Shared movement](#level-1-shared-movement) | Share a position with `net.mine` | [Cursors](examples/net_cursors.py) |
-| [2. Events](#level-2-events) | Send a message when something happens | [Tag](examples/net_tag.py) and [Paint](examples/net_paint.py) |
-| [3. Shared rules](#level-3-shared-rules) | Give one Room control of shared data | [Coin collector](examples/net_collect.py) |
-| [4. Server authority](#level-4-server-authority) | Check each request before awarding points | [Coin collector](examples/net_collect.py) and [Pong](examples/net_pong.py) |
-| [5. Advanced multiplayer](#level-5-advanced-multiplayer) | Smooth movement and correct mistakes | [Ships](examples/net_ships.py) and [Ships v2](examples/net_ships_v2.py) |
+| [1. Shared movement](#level-1-shared-movement) | Share a position with `net.mine` | [Cursors](examples/network/net_cursors.py) |
+| [2. Events](#level-2-events) | Send a message when something happens | [Tag](examples/network/net_tag.py) and [Paint](examples/network/net_paint.py) |
+| [3. Shared rules](#level-3-shared-rules) | Give one Room control of shared data | [Coin collector](examples/network/net_collect.py) |
+| [4. Server authority](#level-4-server-authority) | Check each request before awarding points | [Coin collector](examples/network/net_collect.py) and [Pong](examples/network/net_pong.py) |
+| [5. Advanced multiplayer](#level-5-advanced-multiplayer) | Smooth movement and correct mistakes | [Ships](examples/network/net_ships.py) and [Ships v2](examples/network/net_ships_v2.py) |
 
 Already building a game? Jump to the [API reference](#api-reference) or
 [troubleshooting](#troubleshooting).
@@ -73,10 +73,10 @@ copy, replace `Network(screen)` with `Network(screen, '192.168.1.20')`,
 using the host computer's address. The host listens on TCP port 5005 by
 default. A client given an address only tries to join.
 
-The [example file](examples/net_cursors.py) accepts the address on the
+The [example file](examples/network/net_cursors.py) accepts the address on the
 command line and gives the game a name. From this repository, run
-`python3 -m examples.net_cursors` on the host and
-`python3 -m examples.net_cursors 192.168.1.20` on the other
+`python3 -m examples.network.net_cursors` on the host and
+`python3 -m examples.network.net_cursors 192.168.1.20` on the other
 computer. Use the same version on both computers so the names match.
 
 ## Level 2. Events
@@ -97,12 +97,12 @@ def networkevent(name, data, sender):
 ```
 
 **Try it.** Press Space in one window. The message appears in the other
-copy's terminal. In [Tag](examples/net_tag.py), a similar event passes
+copy's terminal. In [Tag](examples/network/net_tag.py), a similar event passes
 the role of “it” to another player.
 
 ### Remembering events for new players
 
-[Paint](examples/net_paint.py) keeps drawing events so a new player can
+[Paint](examples/network/net_paint.py) keeps drawing events so a new player can
 rebuild the canvas. Use `keep=True` to include an event in that history.
 
 ```python
@@ -116,13 +116,13 @@ for information every new player needs. The paint example calls
 
 ## Level 3. Shared rules
 
-Close the cursors game to free its port. Run `python3 -m examples.net_collect`
+Close the cursors game to free its port. Run `python3 -m examples.network.net_collect`
 twice from the repository root.
 Click the gold coin in either window. Each player has a personal score,
 and both see the same team total and the same next coin.
 
 A `Room` is a Python class that runs the game rules on the host. In
-[Coin collector](examples/net_collect.py), `start()` sets up the board
+[Coin collector](examples/network/net_collect.py), `start()` sets up the board
 and `join()` gives each new player a score. `SPOTS` is a list of locations.
 
 ```python
@@ -208,7 +208,7 @@ A miss leaves the score unchanged.
 
 **Try it.** Click outside the coin, then on its edge. Change `RADIUS`
 in both copies and predict which clicks will count. In
-[Pong](examples/net_pong.py), look for the action that moves a paddle
+[Pong](examples/network/net_pong.py), look for the action that moves a paddle
 and the Room code that decides when someone scores.
 
 An action runs later on the server. Returning a dictionary announces its result to
@@ -222,7 +222,7 @@ a missing `@action` decorator or incorrect arguments.
 
 ## Level 5. Advanced multiplayer
 
-Compare [Ships](examples/net_ships.py) with [Ships v2](examples/net_ships_v2.py).
+Compare [Ships](examples/network/net_ships.py) with [Ships v2](examples/network/net_ships_v2.py).
 In the first game each player manages their own health. In the second,
 the Room decides who was hit, changes health and chooses a new spawn.
 Players still steer their own ships immediately.
@@ -373,10 +373,10 @@ Start the Room before the clients to run the game without a host window.
 For Ships v2, run this from the repository root.
 
 ```sh
-python3 -m pydraw.network examples.net_ships_v2:Arena
+python3 -m pydraw.network examples.network.net_ships_v2:Arena
 ```
 
-Now run `python3 -m examples.net_ships_v2` in another terminal to play.
+Now run `python3 -m examples.network.net_ships_v2` in another terminal to play.
 For a named game, pass the port and name after the Room, as in
 `python3 -m pydraw.network my_game:Arena 5005 arena`. In Python, use
 `serve(Arena, port=5005, game='arena')` and connect with `game='arena'`.
