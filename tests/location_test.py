@@ -57,6 +57,17 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(location.y(20), 20)
         self.assertEqual(location, Location(10, 20))
 
+    def test_coordinate_setters_reject_non_numbers_before_mutating(self):
+        point = Location(1, 2)
+        for setter in (point.x, point.y):
+            for value in ('3', True, (3, 4), object()):
+                with self.subTest(setter=setter.__name__, value=value):
+                    with self.assertRaises(InvalidArgumentError):
+                        setter(value)
+                    self.assertEqual(point, (1, 2))
+        self.assertEqual(point.x(1.5), 1.5)
+        self.assertEqual(point.y(-2.5), -2.5)
+
     def test_move_forms(self):
         # move()/moveto() accept two numbers, a tuple, or a Location.
         loc = Location(0, 0)

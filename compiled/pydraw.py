@@ -2129,6 +2129,8 @@ class Location:
     def x(self, new_x: float = None) -> float:
         """Get or set the horizontal coordinate."""
         if new_x is not None:
+            if type(new_x) not in (int, float):
+                raise InvalidArgumentError(f'Location.x(): expected a number, received {new_x!r}.')
             self._x = new_x
 
         return self._x
@@ -2136,6 +2138,8 @@ class Location:
     def y(self, new_y: float = None) -> float:
         """Get or set the vertical coordinate."""
         if new_y is not None:
+            if type(new_y) not in (int, float):
+                raise InvalidArgumentError(f'Location.y(): expected a number, received {new_y!r}.')
             self._y = new_y
 
         return self._y
