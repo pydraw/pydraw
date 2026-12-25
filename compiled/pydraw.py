@@ -4083,6 +4083,7 @@ class Screen:
         """
         Inspect the caller's module for input functions and register them as
         callbacks. The input type is determined by each function's name.
+        When there is no module, look in the caller's globals.
 
         For mousedown, mouseup and mousedrag, accept both location and
         button, just location, or no arguments. A handler with ``*args``
@@ -4100,14 +4101,20 @@ class Screen:
         :return: None
         """
 
-        frm = inspect.stack()[1]
-        mod = inspect.getmodule(frm[0])
-        for (name, function) in inspect.getmembers(mod, inspect.isfunction):
-            if name.lower() not in INPUT_TYPES:
-                continue
-
-            self.registry[name.lower()] = function
-            # print('Registered input-function:', name)
+        caller = inspect.currentframe().f_back
+        module = inspect.getmodule(caller)
+        if module is not None:
+            functions = inspect.getmembers(module, inspect.isfunction)
+        else:
+            namespace = caller.f_globals
+            # exec() can put top-level definitions in a separate locals dict.
+            if caller.f_code.co_name == '<module>' and caller.f_locals is not namespace:
+                namespace = {**namespace, **caller.f_locals}
+            functions = ((name, value) for name, value in namespace.items()
+                         if isinstance(name, str) and inspect.isfunction(value))
+        for name, function in functions:
+            if name.lower() in INPUT_TYPES:
+                self.registry[name.lower()] = function
 
         self._listen()
 

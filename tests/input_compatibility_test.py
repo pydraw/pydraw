@@ -245,6 +245,28 @@ class InputCompatibilityTest(unittest.TestCase):
         coordinates = self.screen._backend.canvas.coords(item)
         self.assertEqual(coordinates[:2], [90.0, 65.0])
 
+    def test_listen_discovers_top_level_handlers_in_exec(self):
+        namespace = {'screen': self.screen, 'received': []}
+        exec("""
+def mouseDown(location, button):
+    received.append((location, button))
+def keydown(key):
+    received.append(str(key))
+mouseup = 123
+screen.listen()
+""", namespace)
+        self.assertEqual(set(self.screen.registry), {'mousedown', 'keydown'})
+        self.screen._mousedown(2, Location(4, 5))
+        self.screen._keydown('Left')
+        self.assertEqual(namespace['received'], [(Location(4, 5), 2), 'left'])
+
+    def test_listen_finds_exec_handlers_with_separate_locals(self):
+        received = []
+        exec('def mouseup(): received.append(1)\nscreen.listen()',
+             {'screen': self.screen, 'received': received}, {})
+        self.screen._mouseup(1, Location(4, 5))
+        self.assertEqual(received, [1])
+
     def test_pointer_signatures(self):
         received = []
         point = Location(10, 20)
