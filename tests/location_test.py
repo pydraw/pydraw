@@ -51,6 +51,17 @@ class LocationTest(unittest.TestCase):
         with self.assertRaises(IndexError):
             _ = location[2]
 
+    def test_distance_accepts_coordinate_pairs(self):
+        point = Location(3, 4)
+        self.assertEqual(point.distance((0, 0)), 5)
+        self.assertEqual(point.distance((1.5, 2)), 2.5)
+        self.assertEqual(point.distance((-3, -4)), 10)
+
+    def test_distance_rejects_invalid_coordinates(self):
+        for value in ((), (1,), (1, 2, 3), ('1', 2), (True, 2), None):
+            with self.subTest(value=value), self.assertRaises(InvalidArgumentError):
+                Location(3, 4).distance(value)
+
     def test_coordinate_setters(self):
         location = Location(1, 2)
         self.assertEqual(location.x(10), 10)

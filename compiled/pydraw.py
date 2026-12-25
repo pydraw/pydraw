@@ -2138,14 +2138,19 @@ class Location:
         return self._y
 
     def distance(self, location) -> float:
-        """
-        Returns the distance between this location and another
+        """Return the straight-line distance to a point.
 
-        :param location: the Location to get the distance to
-        :return: a float
+        :param location: a numeric ``(x, y)`` tuple or an object with
+            ``x()`` and ``y()`` methods, such as a Location
         """
-
-        return math.sqrt((location.x() - self.x()) ** 2 + (location.y() - self.y()) ** 2)
+        if isinstance(location, tuple) and len(location) == 2 and all(
+                type(value) in (int, float) for value in location):
+            x, y = location
+        elif callable(getattr(location, 'x', None)) and callable(getattr(location, 'y', None)):
+            x, y = location.x(), location.y()
+        else:
+            raise InvalidArgumentError('Location.distance(): expected a Location or a numeric (x, y) tuple.')
+        return math.sqrt((x - self.x()) ** 2 + (y - self.y()) ** 2)
 
     def clone(self):
         """

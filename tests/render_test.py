@@ -219,6 +219,10 @@ class ScreenRenderingTest(unittest.TestCase):
         self.assertEqual(box.location(), (125, 105))
         self.assertEqual(box.bounds(), (Location(75, 55), 50, 50))
 
+    def test_location_distance_to_shape_uses_its_position(self):
+        shape = Rectangle(self.screen, 3, 4, 10, 20)
+        self.assertEqual(Location(0, 0).distance(shape), 5)
+
     def test_signed_shapes_support_hits_collisions_and_group_bounds(self):
         s = self.screen
         for w, h in ((-80, 60), (80, -60), (-80, -60)):
