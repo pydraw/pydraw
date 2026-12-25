@@ -346,6 +346,33 @@ class ImagePILMethodTest(unittest.TestCase):
         self.assertTrue(clone._flip_x)
         self.assertTrue(clone._flip_y)
 
+    def test_animation_clone_preserves_appearance_and_advances_independently(self):
+        image = Image(self.screen, os.path.join(IMAGES, 'pacman.gif'), 0, 0, 60, 40)
+        image.load()
+        image.frame(1)
+        image.flip('x')
+        image.smooth(False)
+        image.color(Color('purple'), 211)
+        image.rotation(12.5)
+        image.border(Color('blue'))
+        clone = image.clone()
+        self.screen.update()
+        self.assertEqual(clone.frames(), image.frames())
+        self.assertEqual(clone.frame(), 1)
+        self.assertFalse(clone.smooth())
+        keys = self.screen._backend.image_keys
+        self.assertEqual(keys[clone._render_id], keys[image._render_id])
+        self.assertEqual(clone._render_node().tint_alpha, 211)
+
+        with self.assertRaises(InvalidArgumentError):
+            clone.frame(clone.frames())
+        self.screen.update()
+        self.assertEqual(clone.frame(), 1)
+        clone.next()
+        self.screen.update()
+        self.assertEqual(clone.frame(), 0)
+        self.assertEqual(image.frame(), 1)
+
     def test_combined_transform_presents_through_backend(self):
         self.img.transform((80, 40, 25))
         self.img.color(Color('purple'), 100)

@@ -7111,14 +7111,16 @@ class Image(Renderable):
         return self._frames
 
     def clone(self) -> 'Image':
-        constructor = type(self)
-        clone = constructor(self._screen, self._image_name, self.x(), self.y(), self.width(), self.height(),
-                            self.color(), self.border(), self.rotation(), self.visible())
+        """Copy the image's appearance and current frame. The copies advance independently."""
+        clone = type(self)(self._screen, self._image_name, self.x(), self.y(), self.width(), self.height(),
+                           self.color(), self.border(), rotation=self.rotation(), visible=self.visible())
+        clone._border_width = self._border_width
+        clone._mask = self._mask
+        clone._smooth = self._smooth
         clone._flip_x = self._flip_x
         clone._flip_y = self._flip_y
-        if clone._flip_x or clone._flip_y:
-            clone._invalidate_render()
-
+        clone._frames = self._frames
+        clone._frame = self._frame
         return clone
 
     def _update_coords(self):
