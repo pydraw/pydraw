@@ -1083,6 +1083,16 @@ class Color:
                 raise InvalidArgumentError(f"Color(): unknown color name '{value}'.")
             self._r, self._g, self._b = rgb
 
+    @staticmethod
+    def _require_solid(color, method):
+        """Reject absent colors before they reach an RGB-only render property."""
+        if type(color) is not Color:
+            raise InvalidArgumentError(f'{method}: expected a Color, received {color!r}.')
+        if color == Color.NONE:
+            raise InvalidArgumentError(
+                f'{method}: choose a color such as Color("blue"). Color.NONE is unsupported here.'
+            )
+
     def __value__(self) -> Union[Tuple[int, int, int], str]:
         """
         Retrieve the original color representation.
@@ -3307,14 +3317,14 @@ class Screen:
         """
         Get or set the background color of the screen.
 
-        :param color: the color to set the background to
+        :param color: the background color. Color.NONE is unsupported.
         :return: The current background color.
         """
 
         if color is not None:
-            verify(color, Color)
-            self._color = color
+            Color._require_solid(color, 'Screen.color()')
             self._backend.set_background(color.rgb())
+            self._color = color
         return self._color
 
     def picture(self, pic: str) -> None:
@@ -4317,6 +4327,7 @@ class Pen:
     """
 
     def __init__(self, screen: Screen, x: float, y: float, color: Color = Color('black'), width: int = 2, top: bool = False):
+        Color._require_solid(color, 'Pen()')
         self._screen = screen
         self._coordinates = []  # contains all coordinates of the lines
         self._location = Location(x, y)  # used for when _drawing = False
@@ -4566,7 +4577,7 @@ class Pen:
     def color(self, color: Color = None) -> Color:
         """Get or set the color of the pen's strokes."""
         if color is not None:
-            verify(color, Color)
+            Color._require_solid(color, 'Pen.color()')
 
             if self._color == color:
                 return self._color
@@ -4789,7 +4800,8 @@ class Object:
     def pen(self, color: Color = Color('black'), width: int = 2, top: bool = False) -> Pen:
         """Start or resume a trail and return its pen. Shapes draw from their center."""
         self._check_pen_supported('pen()')
-        verify(color, Color, width, int, top, bool)
+        Color._require_solid(color, 'Object.pen()')
+        verify(width, int, top, bool)
 
         if self._pen is None:
             location = self._pen_location()
@@ -7227,6 +7239,7 @@ class Text(CustomRenderable):
                align, str, bold, bool, italic, bool, underline, bool, strikethrough, bool, rotation, (float, int),
                visible, bool)
 
+        Color._require_solid(color, 'Text()')
         true_width, true_height = self._calculate_transform()
         self._width = true_width
         self._height = true_height * (self._text.count('\n') + 1)
@@ -7370,7 +7383,7 @@ class Text(CustomRenderable):
         """
 
         if color is not None:
-            verify(color, Color)
+            Color._require_solid(color, 'Text.color()')
 
             if self._color == color:
                 return self._color
@@ -7767,7 +7780,8 @@ class Line(Object):
         self._dashes = dashes
         self._visible = visible
 
-        verify(color, Color, thickness, int, dashes, (int, tuple), visible, bool)
+        Color._require_solid(color, 'Line()')
+        verify(thickness, int, dashes, (int, tuple), visible, bool)
 
         if dashes is not None and type(dashes) is not tuple:
             self._dashes = (dashes, dashes)
@@ -8167,7 +8181,7 @@ class Line(Object):
         """
 
         if color is not None:
-            verify(color, Color)
+            Color._require_solid(color, 'Line.color()')
 
             if self._color == color:
                 return self._color

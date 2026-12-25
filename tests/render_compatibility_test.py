@@ -359,6 +359,22 @@ class RenderCompatibilityTest(unittest.TestCase):
         self.screen.update()
         self.assertIsNotNone(self.screen._backend.item_for(line._render_id))
 
+    def test_rejected_colors_leave_tk_screen_usable(self):
+        s = self.screen
+        s.color(Color('blue'))
+        pen = Pen(s, 0, 0)
+        pen.start()
+        pen.move(10, 10)
+        for obj in (s, pen, Text(s, 'test', 0, 0), Line(s, 0, 0, 10, 10)):
+            with self.subTest(obj=type(obj)), self.assertRaises(InvalidArgumentError):
+                obj.color(Color.NONE)
+        s.update()
+        s.clear()
+        s.reset()
+        s.update()
+        canvas = self._widget_canvas()
+        self.assertEqual(canvas.winfo_rgb(canvas.cget('background')), canvas.winfo_rgb('blue'))
+
     def test_pen_retains_and_clears_multiple_strokes(self):
         pen = Pen(self.screen, 10, 10)
         pen.start()

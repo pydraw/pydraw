@@ -90,14 +90,14 @@ class Screen:
         """
         Get or set the background color of the screen.
 
-        :param color: the color to set the background to
+        :param color: the background color. Color.NONE is unsupported.
         :return: The current background color.
         """
 
         if color is not None:
-            verify(color, Color)
-            self._color = color
+            Color._require_solid(color, 'Screen.color()')
             self._backend.set_background(color.rgb())
+            self._color = color
         return self._color
 
     def picture(self, pic: str) -> None:

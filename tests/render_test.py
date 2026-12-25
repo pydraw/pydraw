@@ -2,7 +2,10 @@ import unittest
 from unittest import mock
 from itertools import count
 
-from pydraw.backends.recording import RecordingBackend
+from pydraw import (Color, CompoundObject, CustomPolygon, Image, InvalidArgumentError, Line, Location,
+                    Oval, Pen, Polygon, PydrawError, Rectangle, RoundedRectangle, Scene, Screen,
+                    Text, Triangle)
+from pydraw.backends.recording import RecordingBackend, RecordingRuntime
 from pydraw.backends.tk import TkBackend
 from pydraw.events import InputEvent
 from pydraw.render import (EllipseNode, ImageNode, PolygonNode, PolylineNode,
@@ -193,6 +196,47 @@ class RecordingBackendTest(unittest.TestCase):
         backend.present(RenderBatch((node,), (), (), ()))
 
         self.assertEqual(backend.nodes[1], node)
+
+
+class ScreenRenderingTest(unittest.TestCase):
+
+    def setUp(self):
+        with mock.patch('pydraw.screen._default_runtime', return_value=RecordingRuntime()):
+            self.screen = Screen(320, 200)
+        self.backend = self.screen._backend
+
+    def test_required_colors_reject_none_before_registration_or_mutation(self):
+        s = self.screen
+        for create in (lambda: Text(s, 'test', 0, 0, Color.NONE),
+                       lambda: Line(s, (0, 0), (1, 1), Color.NONE),
+                       lambda: Pen(s, 0, 0, Color.NONE)):
+            with self.assertRaisesRegex(InvalidArgumentError, 'Color.NONE'):
+                create()
+        self.assertEqual(s.objects(), ())
+        box = Rectangle(s, 0, 0, 10, 10, Color.NONE)
+        with self.assertRaises(InvalidArgumentError):
+            box.pen(Color.NONE)
+        self.assertIsNone(box._pen)
+        pen = box.pen()
+        box.move(5, 5)
+        for obj in (s, pen, Line(s, 0, 0, 10, 10), Text(s, 'test', 0, 0)):
+            previous = obj.color()
+            with self.subTest(obj=type(obj)), self.assertRaises(InvalidArgumentError):
+                obj.color(Color.NONE.clone())
+            self.assertEqual(obj.color(), previous)
+        s.update()
+        self.assertIsNone(self.backend.nodes[box._render_id].fill)
+        self.assertEqual(len(self.backend.nodes), 4)
+
+    def test_failed_background_change_preserves_color(self):
+        self.screen.color(Color('blue'))
+        with mock.patch.object(self.backend, 'set_background', side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                self.screen.color(Color('red'))
+        self.assertEqual(self.screen.color(), Color('blue'))
+        self.screen.reset()
+        self.assertEqual(self.backend.background, (0, 0, 255))
+
 
 
 class TkGroupTranslationTest(unittest.TestCase):

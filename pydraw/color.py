@@ -73,6 +73,16 @@ class Color:
                 raise InvalidArgumentError(f"Color(): unknown color name '{value}'.")
             self._r, self._g, self._b = rgb
 
+    @staticmethod
+    def _require_solid(color, method):
+        """Reject absent colors before they reach an RGB-only render property."""
+        if type(color) is not Color:
+            raise InvalidArgumentError(f'{method}: expected a Color, received {color!r}.')
+        if color == Color.NONE:
+            raise InvalidArgumentError(
+                f'{method}: choose a color such as Color("blue"). Color.NONE is unsupported here.'
+            )
+
     def __value__(self) -> Union[Tuple[int, int, int], str]:
         """
         Retrieve the original color representation.
