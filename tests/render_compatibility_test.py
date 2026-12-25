@@ -384,6 +384,31 @@ class RenderCompatibilityTest(unittest.TestCase):
             self.assertEqual(order[1:3], (backend.item_for(box._render_id),
                                           backend.item_for(label._render_id)))
 
+    def test_setting_a_color_releases_only_the_background_picture(self):
+        s = self.screen
+        backend = s._backend
+        s.picture(PNG)
+        background = backend.background_item
+        s.clear()
+        s.reset()
+        s.update()
+        self.assertEqual(backend.canvas.find_all(), (background,))
+        self.assertIsNotNone(backend.background_ref)
+
+        box = Rectangle(s, 0, 0, 10, 10)
+        s.update()
+        s.color(Color('green'))
+        s.update()
+        self.assertIsNone(backend.background_item)
+        self.assertIsNone(backend.background_ref)
+        self.assertEqual(backend.canvas.find_all(), (self._item_for(box),))
+        canvas = backend.canvas
+        self.assertEqual(canvas.winfo_rgb(canvas.cget('background')), canvas.winfo_rgb('green'))
+        s.picture(PNG)
+        box.back()
+        s.update()
+        self.assertEqual(canvas.find_all(), (backend.background_item, self._item_for(box)))
+
     def test_rejected_colors_leave_tk_screen_usable(self):
         s = self.screen
         s.color(Color('blue'))

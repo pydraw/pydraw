@@ -60,8 +60,8 @@ class ScreenBackend(metaclass=ABCMeta):
         raise NotImplementedError
 
     @abstractmethod
-    def set_background_image(self, source: str) -> None:
-        """Apply a platform background image."""
+    def set_background_image(self, source: Optional[str]) -> None:
+        """Apply a background image, or remove the current image when passed None."""
         raise NotImplementedError
 
     @abstractmethod

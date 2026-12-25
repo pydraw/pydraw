@@ -395,6 +395,12 @@ class TkBackend(ScreenBackend):
         self.canvas.configure(background=self._color(color))
 
     def set_background_image(self, source):
+        if source is None:
+            if self.background_item is not None:
+                self.canvas.delete(self.background_item)
+                self.background_item = None
+                self.background_ref = None
+            return
         self.background_ref = self.tk.PhotoImage(master=self.root, file=source)
         width, height = self.canvas_size()
         if self.background_item is None:

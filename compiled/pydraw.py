@@ -2483,8 +2483,8 @@ class ScreenBackend(metaclass=ABCMeta):
         raise NotImplementedError
 
     @abstractmethod
-    def set_background_image(self, source: str) -> None:
-        """Apply a platform background image."""
+    def set_background_image(self, source: Optional[str]) -> None:
+        """Apply a background image, or remove the current image when passed None."""
         raise NotImplementedError
 
     @abstractmethod
@@ -3040,6 +3040,12 @@ class TkBackend(ScreenBackend):
         self.canvas.configure(background=self._color(color))
 
     def set_background_image(self, source):
+        if source is None:
+            if self.background_item is not None:
+                self.canvas.delete(self.background_item)
+                self.background_item = None
+                self.background_ref = None
+            return
         self.background_ref = self.tk.PhotoImage(master=self.root, file=source)
         width, height = self.canvas_size()
         if self.background_item is None:
@@ -3309,6 +3315,7 @@ class Screen:
 
         self._title = title
         self._color = Color('white')
+        self._has_background_image = False
         self._backend.set_background(self._color.rgb())
 
         self._objects = []  # Store objects on the screen :)
@@ -3348,7 +3355,8 @@ class Screen:
 
     def color(self, color: Color = None) -> Color:
         """
-        Get or set the background color of the screen.
+        Get or set the background color. Setting a color replaces any background
+        picture, even when reusing the current color. Reading it leaves the picture in place.
 
         :param color: the background color. Color.NONE is unsupported.
         :return: The current background color.
@@ -3357,19 +3365,25 @@ class Screen:
         if color is not None:
             Color._require_solid(color, 'Screen.color()')
             self._backend.set_background(color.rgb())
+            if self._has_background_image:
+                self._backend.set_background_image(None)
+                self._has_background_image = False
             self._color = color
         return self._color
 
     def picture(self, pic: str) -> None:
         """
-        Set the background picture of the screen.
+        Set the background picture. It survives clear, reset and Scene changes
+        until another picture or an explicit background color replaces it.
 
         :param pic: the path to said picture from the file
         :return: None
         """
 
-        verify(pic, str)
+        if type(pic) is not str:
+            raise InvalidArgumentError('Screen.picture(): expected an image path.')
         self._backend.set_background_image(pic)
+        self._has_background_image = True
 
     def resize(self, width: int, height: int) -> None:
         """

@@ -205,6 +205,22 @@ class ScreenRenderingTest(unittest.TestCase):
             self.screen = Screen(320, 200)
         self.backend = self.screen._backend
 
+    def test_only_explicit_background_changes_replace_a_picture(self):
+        s = self.screen
+        s.color(Color('red'))
+        s.picture('example.png')
+        s.clear()
+        s.reset()
+        s.scene(Scene())
+        self.assertEqual(s.color(), Color('red'))
+        self.assertEqual(self.backend.background_image, 'example.png')
+        with self.assertRaises(InvalidArgumentError):
+            s.color(Color.NONE)
+        self.assertEqual(self.backend.background_image, 'example.png')
+        s.color(s.color())
+        self.assertIsNone(self.backend.background_image)
+        self.assertEqual(self.backend.background, (255, 0, 0))
+
     def test_required_colors_reject_none_before_registration_or_mutation(self):
         s = self.screen
         for create in (lambda: Text(s, 'test', 0, 0, Color.NONE),
