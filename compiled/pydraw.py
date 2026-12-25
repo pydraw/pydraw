@@ -933,16 +933,16 @@ def ismethod(func):
             spec = inspect.getfullargspec(func)
         return spec and spec.args and spec.args[0] == 'self'
 
-class InvalidArgumentError(ValueError):
-    pass
+class PydrawError(Exception):
+    """Base exception for errors raised by the public pyDraw API."""
 
 
-class UnsupportedError(NameError):
-    pass
+class InvalidArgumentError(PydrawError, ValueError):
+    """An argument has an invalid type, value or format."""
 
 
-class PydrawError(NameError):
-    pass
+class UnsupportedError(PydrawError):
+    """The object or backend does not support the requested operation."""
 
 # from pydraw.errors import *
 

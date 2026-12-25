@@ -9,6 +9,14 @@ import pydraw
 
 class PublicApiTest(unittest.TestCase):
 
+    def test_public_exception_hierarchy(self):
+        self.assertTrue(issubclass(pydraw.InvalidArgumentError, ValueError))
+        for error in (pydraw.PydrawError, pydraw.InvalidArgumentError, pydraw.UnsupportedError):
+            with self.subTest(error=error):
+                self.assertFalse(issubclass(error, NameError))
+                with self.assertRaises(pydraw.PydrawError):
+                    raise error('test')
+
     def test_standalone_wildcard_matches_package(self):
         standalone = Path(__file__).resolve().parents[1] / 'compiled'
         # Keep the checkout and any installed pydraw package out of the import.

@@ -1,7 +1,10 @@
 Errors
 ======
 
-Exceptions raised for invalid arguments and unsupported operations.
+Catch ``PydrawError`` to handle pyDraw errors together. For a more specific
+response, catch ``InvalidArgumentError`` for invalid input or
+``UnsupportedError`` for unavailable operations. An ``except ValueError``
+handler also catches ``InvalidArgumentError``.
 
 .. automodule:: pydraw.errors
    :members:
