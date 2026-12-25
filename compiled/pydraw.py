@@ -1165,14 +1165,7 @@ class Color:
         return Color(self.__value__())
 
     def __str__(self):
-        if self._mode == 0:
-            string = f'({self._r, self._g, self._b})'
-        elif self._mode == 1:
-            string = self._name
-        else:
-            string = self._hex_value
-
-        return string
+        return str(self.__value__())
 
     def __eq__(self, other):
         if type(other) is not Color:

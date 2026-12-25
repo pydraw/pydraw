@@ -42,6 +42,14 @@ class ColorTest(unittest.TestCase):
                 with self.subTest(args=args), self.assertRaisesRegex(InvalidArgumentError, '0 and 255'):
                     Color(*args)
 
+    def test_string_and_repr_preserve_color_form(self):
+        for color, expected in ((Color(255, 110, 90), '(255, 110, 90)'),
+                                (Color((255, 110, 90)), '(255, 110, 90)'),
+                                (Color('red'), 'red'), (Color('#Af3'), '#Af3')):
+            with self.subTest(expected=expected):
+                self.assertEqual(str(color), expected)
+                self.assertEqual(repr(color), expected)
+
     def test_hex_requires_exactly_three_or_six_ascii_hex_digits(self):
         self.assertEqual(Color('#Af3'), Color('#aaff33'))
         for value in ('#', '#12', '#1234', '#F#F#0000', '##abc', '#ZZZZZZ',
