@@ -7065,14 +7065,21 @@ class Image(Renderable):
         self.update(True)
 
     def frame(self, frame: int = None) -> int:
-        """
-        Set the current frame.
+        """Read the current frame or select one after calling :meth:`load`.
 
-        :param frame: the frame-index to set to
-        :return: the current frame
+        :param frame: an integer from zero through the loaded frame count minus one
+        :return: the current frame index, or -1 before loading
+        :raises PydrawError: if a frame is selected before loading
+        :raises InvalidArgumentError: if the index is invalid
         """
 
         if frame is not None:
+            if self._frames <= 0:
+                raise PydrawError('Image.frame(): call load() before selecting a frame.')
+            if type(frame) is not int or not 0 <= frame < self._frames:
+                raise InvalidArgumentError(
+                    f'Image.frame(): expected an integer from 0 to {self._frames - 1}, received {frame!r}.'
+                )
             self._frame = frame
             self.update(True)
 

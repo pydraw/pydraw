@@ -205,6 +205,25 @@ class ScreenRenderingTest(unittest.TestCase):
             self.screen = Screen(320, 200)
         self.backend = self.screen._backend
 
+    def test_frame_validation_precedes_mutation_and_rendering(self):
+        image = Image(self.screen, 'animation.gif', 0, 0, 40, 30)
+        with self.assertRaisesRegex(PydrawError, 'load'):
+            image.frame(0)
+        self.assertEqual(image.frame(), -1)
+        with mock.patch.object(self.backend, 'image_frames', return_value=3):
+            image.load()
+        self.assertEqual(image.frame(2), 2)
+        self.screen.update()
+        for index in (-1, 3, 99, 1.0, True, '1'):
+            with self.subTest(index=index):
+                with self.assertRaises(InvalidArgumentError):
+                    image.frame(index)
+                self.assertEqual(image.frame(), 2)
+                self.screen.update()
+                self.assertTrue(self.backend.batches[-1].empty())
+        image.next()
+        self.assertEqual(image.frame(), 0)
+
     def test_only_explicit_background_changes_replace_a_picture(self):
         s = self.screen
         s.color(Color('red'))
