@@ -1027,15 +1027,12 @@ class Renderable(Object):
         return self._width, self._height, self._angle % 360
 
     def clone(self):
-        """
-        Clone this renderable!
-
-        :return: a Renderable
-        """
-
-        constructor = type(self)
-        return constructor(self._screen, self.x(), self.y(), self.width(), self.height(), self.color(), self.border(),
-                           self.fill(), self.rotation(), self.visible())
+        """Create an independent shape with the same geometry and appearance."""
+        clone = type(self)(self._screen, self.x(), self.y(), self.width(), self.height(),
+                           self.color(), self.border(), self.fill(),
+                           rotation=self.rotation(), visible=self.visible())
+        clone.border_width(self.border_width())
+        return clone
 
     def vertices(self) -> list:
         """
@@ -1837,6 +1834,7 @@ class CustomPolygon(CustomRenderable):
                              self._visible)
         poly.transform(self.transform())
         poly.moveto(self.location())
+        poly.border_width(self.border_width())
 
         return poly
 
@@ -2040,6 +2038,17 @@ class Oval(Renderable):
 
         return self._wedges
 
+    def clone(self) -> 'Oval':
+        """Copy the current outline, including the original or custom wedge count."""
+        clone = super().clone()
+        # Resizing keeps the original sampling, while construction uses the new size.
+        if self._custom_wedges or clone._wedges != self._wedges:
+            clone._shape = self._shape.copy()
+            clone._wedges = self._wedges
+            clone._custom_wedges = self._custom_wedges
+            clone._update_coords()
+        return clone
+
     def slices(self) -> list:
         """
         Return a list of triangular ``CustomPolygon`` slices for the Oval.
@@ -2227,7 +2236,11 @@ class Polygon(Renderable):
 
         :return a Polygon
         """
-        return Polygon(self._screen, self._num_sides, self.x(), self.y(), self.width(), self.height(), self.color(), self.border(), self.fill(), self.rotation(), self.visible())
+        clone = Polygon(self._screen, self._num_sides, self.x(), self.y(), self.width(), self.height(),
+                        self.color(), self.border(), self.fill(), rotation=self.rotation(),
+                        visible=self.visible())
+        clone.border_width(self.border_width())
+        return clone
 
 
 class Image(Renderable):

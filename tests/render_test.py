@@ -205,6 +205,40 @@ class ScreenRenderingTest(unittest.TestCase):
             self.screen = Screen(320, 200)
         self.backend = self.screen._backend
 
+    def test_shape_clones_preserve_style_and_geometry(self):
+        s = self.screen
+        shapes = (Rectangle(s, 0, 0, 30, 40), Triangle(s, 0, 0, 30, 40),
+                  Oval(s, 0, 0, 30, 40), Polygon(s, 5, 0, 0, 30, 40),
+                  CustomPolygon(s, [(0, 0), (30, 0), (30, 40)]),
+                  RoundedRectangle(s, 0, 0, 30, 40, radius=7))
+        for shape in shapes:
+            with self.subTest(shape=type(shape)):
+                shape.border(Color('blue'), width=4.5, fill=False)
+                shape.rotation(12.5)
+                shape.visible(False)
+                if isinstance(shape, Oval):
+                    shape.wedges(37)
+                clone = shape.clone()
+                s.update()
+                original = self.backend.nodes[shape._render_id]
+                copy = self.backend.nodes[clone._render_id]
+                self.assertEqual(original, copy._replace(id=original.id))
+                self.assertEqual(clone.border_width(), 4.5)
+                clone.border_width(2)
+                self.assertEqual(shape.border_width(), 4.5)
+                if isinstance(shape, Oval):
+                    self.assertEqual(clone.wedges(), 37)
+                    clone.wedges(21)
+                    self.assertEqual(shape.wedges(), 37)
+
+    def test_resized_oval_clone_keeps_automatic_sampling(self):
+        oval = Oval(self.screen, 0, 0, 30, 40)
+        oval.width(800)
+        clone = oval.clone()
+        self.assertEqual(clone.wedges(), oval.wedges())
+        self.assertFalse(clone._render_node().render_as_polygon)
+        self.assertEqual(clone.vertices(), oval.vertices())
+
     def test_frame_validation_precedes_mutation_and_rendering(self):
         image = Image(self.screen, 'animation.gif', 0, 0, 40, 30)
         with self.assertRaisesRegex(PydrawError, 'load'):
