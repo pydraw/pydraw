@@ -6309,12 +6309,9 @@ class Rectangle(Renderable):
 class Oval(Renderable):
     """Draw an oval inside a bounding rectangle. Use equal dimensions for a circle."""
 
-    _default = ((10, 0), (9.51, 3.09), (8.09, 5.88),
-                (5.88, 8.09), (3.09, 9.51), (0, 10), (-3.09, 9.51),
-                (-5.88, 8.09), (-8.09, 5.88), (-9.51, 3.09), (-10, 0),
-                (-9.51, -3.09), (-8.09, -5.88), (-5.88, -8.09),
-                (-3.09, -9.51), (-0.00, -10.00), (3.09, -9.51),
-                (5.88, -8.09), (8.09, -5.88), (9.51, -3.09))
+    # Only the 20 possible automatic counts (20, 24, ..., 96) are cached.
+    # Per-object vertices are built from these immutable normalized points.
+    _automatic_outlines = {}
 
     # Two constructor forms: (x, y) and (location). The dispatcher honors
     # default arguments, so each full signature also covers every shorter call.
@@ -6335,12 +6332,6 @@ class Oval(Renderable):
                      fill: bool = True,
                      rotation: float = 0,
                      visible: bool = True):
-            self._width = width
-            self._height = height
-            self._custom_wedges = False
-
-            vertices = self._convert_vertices()
-            self._shape = vertices
             super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
         @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, int, bool)
@@ -6353,69 +6344,53 @@ class Oval(Renderable):
             x = location.x()
             y = location.y()
 
-            self._width = width
-            self._height = height
-            self._custom_wedges = False
-
-            vertices = self._convert_vertices()
-            self._shape = vertices
             super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
-    def width(self, width: float = None) -> float:
-        """
-        Get or set the width of the object.
+    def _setup(self):
+        self._custom_wedges = False
+        self._shape = self._automatic_outline()
+        super()._setup()
 
-        :param width: the width to set to in pixels, if any
-        :return: the width of the object
-        """
+    def _automatic_outline(self):
+        # Square-root growth keeps the maximum chord error roughly constant.
+        # Round up per quadrant so every axis endpoint is a vertex.
+        diameter = max(abs(self._width), abs(self._height))
+        count = 20 if diameter <= 300 else min(96, 4 * math.ceil(5 * math.sqrt(diameter / 300)))
+        if count not in self._automatic_outlines:
+            self._automatic_outlines[count] = self._generate_vertices(
+                _NORMALIZED_SHAPE_SIZE / 2, wedges=count
+            )
+        return self._automatic_outlines[count]
 
-        if width is not None:
-            verify(width, (float, int))
-            self._width = width
-            self._update_coords()
-
-        return self._width
-
-    def height(self, height: float = None) -> float:
-        """
-        Get or set the height of the object.
-
-        :param height: the width to set to in pixels, if any
-        :return: the height of the object
-        """
-
-        if height is not None:
-            verify(height, (float, int))
-            self._height = height
-            self._update_coords()
-
-        return self._height
+    def _update_coords(self):
+        if not self._custom_wedges:
+            self._shape = self._automatic_outline()
+        super()._update_coords()
 
     def wedges(self, wedges: int = None) -> int:
         """Get the number of oval segments or set it to an integer of at least 20.
 
-        Setting the count draws the oval as a polygon with that many edges.
+        Automatic counts range from 20 to 96 and follow the longer absolute
+        dimension as the oval is resized. Setting a count draws a polygon
+        with exactly that many edges, even above 96 or after resizing.
         """
         if wedges is not None:
             verify(wedges, int)
             if wedges < 20:
                 raise InvalidArgumentError('Oval(): wedges must be at least 20.')
             self._shape = self._generate_vertices(_NORMALIZED_SHAPE_SIZE / 2, wedges=wedges)
-            self._wedges = wedges
             self._custom_wedges = True
             self._bounds_sig = None
             self._update_coords()
 
-        return self._wedges
+        return len(self._shape)
 
     def clone(self) -> 'Oval':
         """Copy the current outline, including the original or custom wedge count."""
         clone = super().clone()
-        # Resizing keeps the original sampling, while construction uses the new size.
-        if self._custom_wedges or clone._wedges != self._wedges:
-            clone._shape = self._shape.copy()
-            clone._wedges = self._wedges
-            clone._custom_wedges = self._custom_wedges
+        if self._custom_wedges:
+            clone._shape = self._shape
+            clone._custom_wedges = True
             clone._update_coords()
         return clone
 
@@ -6445,17 +6420,6 @@ class Oval(Renderable):
             slices.append(slc)
         return slices
 
-    def _convert_vertices(self):
-        # Reflecting an oval should not change its default wedge count.
-        radius = (abs(self._width) + abs(self._height)) / 4
-        angle = 18 if radius <= 150 else (radius * 9) / 300
-        shape_vertices = self._generate_vertices(_NORMALIZED_SHAPE_SIZE / 2, angle)
-
-        # Report the wedge count actually generated (size-dependent), not a fixed default.
-        self._wedges = len(shape_vertices)
-
-        return shape_vertices
-
     def _render_node(self):
         return EllipseNode(
             self._render_id,
@@ -6477,7 +6441,7 @@ class Oval(Renderable):
             angles = (math.tau * i / wedges for i in range(wedges))
         else:
             angles = (math.radians(i) for i in range(0, 360, int(angle)))
-        return [(radius * math.cos(a), radius * math.sin(a)) for a in angles]
+        return tuple((radius * math.cos(a), radius * math.sin(a)) for a in angles)
 
 
 class Triangle(Renderable):

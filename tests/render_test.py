@@ -278,6 +278,38 @@ class ScreenRenderingTest(unittest.TestCase):
             shape.radius(0)
             self.assertTrue(shape.contains(71, 71))
 
+    def test_automatic_oval_wedges_grow_with_longest_dimension_up_to_cap(self):
+        for size, count in ((0, 20), (300, 20), (301, 24), (600, 32), (800, 36),
+                            (1920, 52), (4000, 76), (10000, 96), (24000, 96)):
+            with self.subTest(size=size):
+                oval = Oval(self.screen, Location(0, 0), 80, -size)
+                self.assertEqual(oval.wedges(), count)
+                self.screen.update()
+                node = self.backend.nodes[oval._render_id]
+                self.assertFalse(node.render_as_polygon)
+                self.assertEqual(len(node.points), count)
+                for (x, y), (u, v) in zip(node.points[::count // 4],
+                                          ((80, -size / 2), (40, 0), (0, -size / 2), (40, -size))):
+                    self.assertAlmostEqual(x, u)
+                    self.assertAlmostEqual(y, v)
+
+    def test_oval_resizing_adjusts_only_automatic_wedges(self):
+        oval = Oval(self.screen, 0, 0, 300, 300)
+        oval.width(301)
+        self.assertEqual(oval.wedges(), 24)
+        oval.height(-10000)
+        self.assertEqual(len(oval.slices()), 96)
+        oval.transform((100, 50, 30))
+        self.assertEqual(oval.wedges(), 20)
+        oval.wedges(137)
+        oval.width(-4000)
+        clone = oval.clone()
+        clone.transform((50, 50, 0))
+        for shape in (oval, clone):
+            self.assertEqual(shape.wedges(), 137)
+            self.assertEqual(len(shape.vertices()), 137)
+            self.assertTrue(shape._render_node().render_as_polygon)
+
     def test_mirrored_ovals_use_the_same_default_wedges(self):
         self.assertEqual(Oval(self.screen, 0, 0, -80, 60).wedges(), 20)
         original = Oval(self.screen, 0, 0, 800, 200)

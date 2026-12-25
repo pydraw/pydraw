@@ -139,6 +139,16 @@ class RenderCompatibilityTest(unittest.TestCase):
                 self.assertTrue(shape.contains(110, 100))
                 self.assertIn(item, self._widget_canvas().find_overlapping(109, 99, 111, 101))
 
+    def test_canvas_tracks_automatic_oval_wedges_on_resize(self):
+        oval = Oval(self.screen, 20, 20, 80, 40)
+        for width, count in ((301, 24), (-24000, 96), (300, 20)):
+            with self.subTest(width=width):
+                oval.width(width)
+                self.screen.update()
+                coords = self._item_widget_coordinates(self._item_for(oval))
+                self.assertEqual(len(coords), 2 * count)
+                self.assertCoordinatesAlmostEqual(coords, self._flatten(oval.vertices()))
+
     def test_oval_wedges_preserve_polygon_rendering_intent(self):
         oval = Oval(self.screen, 20, 20, 80, 40)
         self.assertFalse(oval._render_node().render_as_polygon)

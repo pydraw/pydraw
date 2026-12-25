@@ -26,6 +26,22 @@ enclosing box, including after rotation. For images, a negative width
 also mirrors the pixels horizontally and a negative height mirrors them
 vertically. Supply both dimensions to choose their signs independently.
 
+Oval wedges
+-----------
+
+An oval uses 20 wedges when its longer side is at most 300 pixels.
+As that side grows, the count increases in steps of four up to 96.
+Resizing updates the count automatically. Negative dimensions use the
+same count as positive dimensions of the same size.
+
+Use ``oval.wedges()`` to read the current count. To keep a fixed number of
+slices as the oval resizes, set any integer of at least 20, even above 96::
+
+    wheel = Oval(screen, 0, 0, 300, 300)
+    wheel.wedges(120)
+    wheel.width(800)
+    assert wheel.wedges() == 120
+
 Line intersections
 ------------------
 
