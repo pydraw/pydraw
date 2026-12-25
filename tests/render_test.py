@@ -205,6 +205,98 @@ class ScreenRenderingTest(unittest.TestCase):
             self.screen = Screen(320, 200)
         self.backend = self.screen._backend
 
+    def test_signed_rectangle_keeps_anchor_and_encloses_the_drawn_area(self):
+        box = Rectangle(self.screen, 10, 10, -50, -50)
+        self.screen.update()
+        self.assertEqual(self.backend.nodes[box._render_id].points,
+                         ((10, 10), (-40, 10), (-40, -40), (10, -40)))
+        self.assertEqual(box.location(), (10, 10))
+        self.assertEqual(box.transform(), (-50, -50, 0))
+        self.assertEqual(box.bounds(), (Location(-40, -40), 50, 50))
+        self.assertTrue(box.contains(-10, -10))
+        self.assertFalse(box.contains(20, 20))
+        box.center(100, 80)
+        self.assertEqual(box.location(), (125, 105))
+        self.assertEqual(box.bounds(), (Location(75, 55), 50, 50))
+
+    def test_signed_shapes_support_hits_collisions_and_group_bounds(self):
+        s = self.screen
+        for w, h in ((-80, 60), (80, -60), (-80, -60)):
+            x, y = 110 - w / 2, 100 - h / 2
+            inside = Rectangle(s, 109, 99, 2, 2)
+            outside = Rectangle(s, 200, 180, 5, 5)
+            line = Line(s, 107, 101, 113, 101)
+            custom = CustomPolygon(s, [(x, y), (x + 80, y), (x + 80, y + 60), (x, y + 60)])
+            custom.transform((w, h, 0))
+            for shape in (Rectangle(s, x, y, w, h), Triangle(s, x, y, w, h),
+                          Oval(s, x, y, w, h), RoundedRectangle(s, x, y, w, h),
+                          Polygon(s, 5, x, y, w, h), custom, Image(s, 'box.png', x, y, w, h)):
+                group = CompoundObject(shape)
+                for angle in (0, 37):
+                    with self.subTest(shape=type(shape), width=w, height=h, angle=angle):
+                        shape.rotation(angle)
+                        self.assertEqual(shape.center(), (110, 100))
+                        self.assertTrue(shape.contains((110, 100)))
+                        self.assertTrue(group.contains(Location(110, 100)))
+                        self.assertFalse(shape.contains(200, 180))
+                        self.assertTrue(shape.overlaps(inside))
+                        self.assertTrue(inside.overlaps(shape))
+                        self.assertFalse(shape.overlaps(outside))
+                        self.assertTrue(line.intersects(shape))
+                        self.assertEqual(shape.bounds(), (group.location(), group.width(), group.height()))
+                        self.assertEqual(shape.clone().transform(), (w, h, angle))
+
+    def test_drag_through_zero_and_reflect_asymmetric_geometry(self):
+        s = self.screen
+        triangle = Triangle(s, 100, 100, 80, 60)
+        group = CompoundObject(triangle)
+        self.assertFalse(triangle.contains(110, 110))
+        triangle.width(0)
+        triangle.height(0)
+        self.assertEqual(group.width(), 0)
+        self.assertFalse(triangle.contains(110, 110))
+        triangle.width(-80)
+        triangle.height(-60)
+        self.assertTrue(triangle.contains(90, 50))
+        self.assertFalse(triangle.contains(90, 90))
+        self.assertEqual(group.location(), (20, 40))
+        s.update()
+        group.move(15, 10)
+        s.update()
+        self.assertTrue(triangle.contains(105, 60))
+        self.assertEqual(self.backend.nodes[triangle._render_id].points,
+                         tuple(map(tuple, triangle.vertices())))
+
+    def test_signed_rounding_keeps_corners_inside_the_rectangle(self):
+        s = self.screen
+        for w, h in ((-80, 60), (80, -60), (-80, -60)):
+            x, y = 110 - w / 2, 100 - h / 2
+            shape = RoundedRectangle(s, x, y, w, h, radius=100)
+            self.assertEqual(shape.bounds(), (Location(70, 70), 80, 60))
+            self.assertFalse(shape.contains(71, 71))
+            self.assertTrue(shape.contains(71, 100))
+            shape.radius(0)
+            self.assertTrue(shape.contains(71, 71))
+
+    def test_mirrored_ovals_use_the_same_default_wedges(self):
+        self.assertEqual(Oval(self.screen, 0, 0, -80, 60).wedges(), 20)
+        original = Oval(self.screen, 0, 0, 800, 200)
+        for sx, sy in ((-1, 1), (1, -1), (-1, -1)):
+            with self.subTest(sx=sx, sy=sy):
+                oval = Oval(self.screen, 0, 0, sx * 800, sy * 200)
+                self.assertEqual(oval.wedges(), original.wedges())
+                self.assertEqual(len(oval.slices()), original.wedges())
+                self.assertTrue(oval.contains(sx * 400, sy * 100))
+                for point, reflected in zip(original.vertices(), oval.vertices()):
+                    self.assertAlmostEqual(reflected.x(), sx * point.x())
+                    self.assertAlmostEqual(reflected.y(), sy * point.y())
+
+    def test_signed_oval_keeps_custom_slices(self):
+        oval = Oval(self.screen, 0, 0, -800, 200)
+        oval.wedges(31)
+        oval.transform((800, -200, 30))
+        self.assertEqual(len(oval.slices()), 31)
+
     def test_shape_clones_preserve_style_and_geometry(self):
         s = self.screen
         shapes = (Rectangle(s, 0, 0, 30, 40), Triangle(s, 0, 0, 30, 40),

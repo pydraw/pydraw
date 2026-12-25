@@ -314,16 +314,26 @@ class TkBackend(ScreenBackend):
     def _build_image(self, node):
         import os
 
+        # A drag can pass through zero. Keep the canvas item and its layer,
+        # but detach the bitmap until the image has area again.
+        if not node.width or not node.height:
+            return ''
+
+        # Pillow needs positive pixel counts. Keep signed placement in
+        # _present_image and combine each reflection with the explicit flip.
+        target_size = (max(1, int(abs(node.width))), max(1, int(abs(node.height))))
+        flip_x = node.flip_x != (node.height < 0)
+        flip_y = node.flip_y != (node.width < 0)
         extension = os.path.splitext(node.source)[1].lower()
         intrinsic = self.measure_image(node.source)
         native = extension in ('.png', '.gif', '.ppm')
         transformed = (
-            (int(node.width), int(node.height)) != intrinsic
+            target_size != intrinsic
             or node.rotation % 360 != 0
             or node.tint is not None
             or node.border is not None
-            or node.flip_x
-            or node.flip_y
+            or flip_x
+            or flip_y
             or node.frame >= 0
         )
         if native and not transformed:
@@ -352,9 +362,9 @@ class TkBackend(ScreenBackend):
                     )
             image = original.convert('RGBA')
 
-        if node.flip_x:
+        if flip_x:
             image = ImageOps.flip(image)
-        if node.flip_y:
+        if flip_y:
             image = ImageOps.mirror(image)
         if node.tint is not None:
             alpha = image.getchannel('A')
@@ -373,7 +383,6 @@ class TkBackend(ScreenBackend):
         if node.border is not None:
             image = ImageOps.expand(image, border=10, fill=node.border)
 
-        target_size = (int(node.width), int(node.height))
         if image.size != target_size:
             image = image.resize(
                 target_size,

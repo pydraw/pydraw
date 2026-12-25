@@ -7,6 +7,25 @@ Use :meth:`Line.center() <pydraw.objects.Line.center>` to find a line's midpoint
 or :meth:`CompoundObject.center() <pydraw.compound.CompoundObject.center>`
 to find the center of a group.
 
+Drawing in any direction
+------------------------
+
+The position you give a rectangle anchors one corner. A negative width
+extends left and a negative height extends up. You can use the difference
+between two mouse positions directly, whichever way you drag::
+
+    box = Rectangle(screen, 150, 130, -80, -60)
+    assert box.location() == (150, 130)
+    assert box.center() == (110, 100)
+    assert box.contains(110, 100)
+    assert box.bounds() == (Location(70, 70), 80, 60)
+
+The width and height keep their signs when you read them back.
+``bounds()`` gives the top-left corner and nonnegative size of the
+enclosing box, including after rotation. For images, a negative width
+also mirrors the pixels horizontally and a negative height mirrors them
+vertically. Supply both dimensions to choose their signs independently.
+
 Line intersections
 ------------------
 

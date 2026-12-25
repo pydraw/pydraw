@@ -273,6 +273,48 @@ class ImagePILMethodTest(unittest.TestCase):
         self.screen.clear()
         self.img = Image(self.screen, PNG, 100, 100, 50, 50)
 
+    def test_signed_image_matches_explicit_flips_about_the_same_center(self):
+        from PIL import ImageTk
+
+        backend = self.screen._backend
+
+        def pixels(image):
+            return ImageTk.getimage(backend.image_refs[image._render_id]).tobytes()
+
+        for w, h in ((-80, 60), (80, -60), (-80, -60)):
+            with self.subTest(width=w, height=h):
+                image = Image(self.screen, PNG, 150, 130, w, h)
+                expected = Image(self.screen, PNG, 150 + min(0, w), 130 + min(0, h), 80, 60)
+                if w < 0:
+                    expected.flip('y')
+                if h < 0:
+                    expected.flip('x')
+                self.screen.update()
+                item = backend.item_for(image._render_id)
+                self.assertEqual(backend.canvas.coords(item), list(expected.center()))
+                self.assertEqual(pixels(image), pixels(expected))
+                image.flip('y')
+                expected.flip('y')
+                image.rotate(30)
+                expected.rotate(30)
+                self.screen.update()
+                self.assertEqual(pixels(image), pixels(expected))
+                self.assertEqual(image.transform(), (w, h, 30))
+
+    def test_image_can_resize_through_zero_without_losing_its_layer(self):
+        self.screen.update()
+        backend = self.screen._backend
+        item = backend.item_for(self.img._render_id)
+        self.img.width(0)
+        self.screen.update()
+        self.assertEqual(backend.canvas.itemcget(item, 'image'), '')
+        self.img.width(-50)
+        self.screen.update()
+        self.assertEqual(backend.item_for(self.img._render_id), item)
+        self.assertTrue(backend.canvas.itemcget(item, 'image'))
+        self.assertEqual(backend.canvas.coords(item), [75, 125])
+        self.assertTrue(self.img.contains(75, 125))
+
     def test_width_setter(self):
         self.img.width(80)
         self.assertEqual(self.img.width(), 80)

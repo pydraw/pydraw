@@ -2959,16 +2959,26 @@ class TkBackend(ScreenBackend):
     def _build_image(self, node):
         import os
 
+        # A drag can pass through zero. Keep the canvas item and its layer,
+        # but detach the bitmap until the image has area again.
+        if not node.width or not node.height:
+            return ''
+
+        # Pillow needs positive pixel counts. Keep signed placement in
+        # _present_image and combine each reflection with the explicit flip.
+        target_size = (max(1, int(abs(node.width))), max(1, int(abs(node.height))))
+        flip_x = node.flip_x != (node.height < 0)
+        flip_y = node.flip_y != (node.width < 0)
         extension = os.path.splitext(node.source)[1].lower()
         intrinsic = self.measure_image(node.source)
         native = extension in ('.png', '.gif', '.ppm')
         transformed = (
-            (int(node.width), int(node.height)) != intrinsic
+            target_size != intrinsic
             or node.rotation % 360 != 0
             or node.tint is not None
             or node.border is not None
-            or node.flip_x
-            or node.flip_y
+            or flip_x
+            or flip_y
             or node.frame >= 0
         )
         if native and not transformed:
@@ -2997,9 +3007,9 @@ class TkBackend(ScreenBackend):
                     )
             image = original.convert('RGBA')
 
-        if node.flip_x:
+        if flip_x:
             image = ImageOps.flip(image)
-        if node.flip_y:
+        if flip_y:
             image = ImageOps.mirror(image)
         if node.tint is not None:
             alpha = image.getchannel('A')
@@ -3018,7 +3028,6 @@ class TkBackend(ScreenBackend):
         if node.border is not None:
             image = ImageOps.expand(image, border=10, fill=node.border)
 
-        target_size = (int(node.width), int(node.height))
         if image.size != target_size:
             image = image.resize(
                 target_size,
@@ -4820,6 +4829,10 @@ class Renderable(Object):
     """
     Base class for drawable, transformable shapes.
 
+    Dimensions are signed. Before rotation, a negative width extends left
+    of the anchor and a negative height extends upward. Use :meth:`bounds`
+    for the enclosing box with nonnegative dimensions.
+
     Subclasses provide their own geometry and rendering details. ``update()``
     synchronizes the rendered object with its current state; subclasses may
     rebuild geometry when a change cannot be applied in place.
@@ -5450,9 +5463,13 @@ class Renderable(Object):
             x, y = Location(*args)
 
         # A polygon's vertices can extend outside its nominal dimensions.
+        # The anchor can be either end of each axis when dragging or resizing.
         if not isinstance(self, (CustomRenderable, Polygon)) and self._angle == 0:
-            if not (self.x() <= x <= self.x() + self.width()
-                    and self.y() <= y <= self.y() + self.height()):
+            x1, y1 = self.x(), self.y()
+            x2, y2 = x1 + self.width(), y1 + self.height()
+            if not (x1 <= x <= x2 or x2 <= x <= x1):
+                return False
+            if not (y1 <= y <= y2 or y2 <= y <= y1):
                 return False
 
         # Pre-extract raw (x, y) floats once so the ray-cast loop does pure
@@ -5882,19 +5899,22 @@ class RoundedRectangle(CustomRenderable):
             ]
         else:
             segments = max(2, min(8, int(math.ceil(radius / 4))))
+            # Reflect the corner offsets and arcs along with the rectangle.
+            rx = math.copysign(radius, width)
+            ry = math.copysign(radius, height)
             corners = (
-                (x + width - radius, y + radius, -90),
-                (x + width - radius, y + height - radius, 0),
-                (x + radius, y + height - radius, 90),
-                (x + radius, y + radius, 180),
+                (x + width - rx, y + ry, -90),
+                (x + width - rx, y + height - ry, 0),
+                (x + rx, y + height - ry, 90),
+                (x + rx, y + ry, 180),
             )
             vertices = []
             for center_x, center_y, start_angle in corners:
                 for step in range(segments + 1):
                     angle = math.radians(start_angle + 90 * step / segments)
                     vertices.append(Location._raw(
-                        center_x + radius * math.cos(angle),
-                        center_y + radius * math.sin(angle),
+                        center_x + rx * math.cos(angle),
+                        center_y + ry * math.sin(angle),
                     ))
 
         if self._angle % 360 != 0:
@@ -6243,7 +6263,7 @@ class CustomPolygon(CustomRenderable):
 
 
 class Rectangle(Renderable):
-    """Draw a rectangle from its top-left position, width, and height."""
+    """Draw a rectangle from an anchor and a signed width and height."""
 
     # Two constructor forms: (x, y) and (location). The dispatcher honors
     # default arguments, so each full signature also covers every shorter call
@@ -6426,7 +6446,8 @@ class Oval(Renderable):
         return slices
 
     def _convert_vertices(self):
-        radius = ((self._width + self._height) / 2) / 2
+        # Reflecting an oval should not change its default wedge count.
+        radius = (abs(self._width) + abs(self._height)) / 4
         angle = 18 if radius <= 150 else (radius * 9) / 300
         shape_vertices = self._generate_vertices(_NORMALIZED_SHAPE_SIZE / 2, angle)
 
@@ -6972,12 +6993,9 @@ class Image(Renderable):
 
     def vertices(self) -> list:
         """
-        Return the four transformed image corners clockwise.
-
-        At zero rotation the order is top-left, top-right, bottom-right,
-        bottom-left. With rotation, the same corner identities remain in that
-        order; the first point is not necessarily the top-leftmost point on
-        the screen.
+        Return the four transformed image corners. Before rotation they
+        follow the anchor, the width offset, both offsets, and the height
+        offset. Negative dimensions reflect the corresponding axis.
 
         :return: a list of Locations representing the vertices
         """

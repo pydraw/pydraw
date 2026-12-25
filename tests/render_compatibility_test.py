@@ -127,6 +127,18 @@ class RenderCompatibilityTest(unittest.TestCase):
                     self._flatten(shape.vertices()),
                 )
 
+    def test_signed_dimensions_match_canvas_and_hit_testing(self):
+        for kind in (Rectangle, Triangle, Oval, RoundedRectangle):
+            with self.subTest(kind=kind):
+                shape = kind(self.screen, 150, 130, -80, -60)
+                self.screen.update()
+                item = self._item_for(shape)
+                points = self._widget_canvas().coords(item)
+                self.assertEqual((min(points[::2]), max(points[::2])), (70, 150))
+                self.assertEqual((min(points[1::2]), max(points[1::2])), (70, 130))
+                self.assertTrue(shape.contains(110, 100))
+                self.assertIn(item, self._widget_canvas().find_overlapping(109, 99, 111, 101))
+
     def test_oval_wedges_preserve_polygon_rendering_intent(self):
         oval = Oval(self.screen, 20, 20, 80, 40)
         self.assertFalse(oval._render_node().render_as_polygon)
