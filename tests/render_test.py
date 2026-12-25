@@ -237,6 +237,43 @@ class ScreenRenderingTest(unittest.TestCase):
         self.screen.reset()
         self.assertEqual(self.backend.background, (0, 0, 255))
 
+    def test_cleanup_removes_active_and_completed_strokes(self):
+        s = self.screen
+        for action in (s.clear, s.reset, lambda: s.scene(Scene())):
+            with self.subTest(action=action):
+                s.scene(Scene())
+                obj = Rectangle(s, 0, 0, 10, 10)
+                pens = (obj.pen(), Pen(s, 0, 0))
+                for pen in pens:
+                    pen.start()
+                    pen.move(5, 5)
+                    pen.stop()
+                    pen.start()
+                    pen.move(10, 10)
+                s.update()
+                self.assertEqual(len(self.backend.nodes), 5)
+                action()
+                s.update()
+                self.assertFalse(self.backend.nodes)
+                self.assertFalse(s._render_queue._sources)
+                self.assertFalse(s._pens)
+                for pen in pens:
+                    self.assertFalse(pen.drawing())
+                    self.assertEqual(pen.coordinates(), [])
+
+    def test_failed_scene_start_cancels_pending_strokes(self):
+        class Broken(Scene):
+            def start(self):
+                pen = Pen(self.screen(), 0, 0)
+                pen.start()
+                pen.move(10, 10)
+                raise RuntimeError('startup failed')
+
+        with self.assertRaisesRegex(RuntimeError, 'startup failed'):
+            self.screen.scene(Broken())
+        self.screen.update()
+        self.assertFalse(self.backend.nodes)
+        self.assertFalse(self.screen._render_queue._sources)
 
 
 class TkGroupTranslationTest(unittest.TestCase):

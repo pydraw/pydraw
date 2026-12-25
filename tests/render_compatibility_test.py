@@ -375,6 +375,31 @@ class RenderCompatibilityTest(unittest.TestCase):
         canvas = self._widget_canvas()
         self.assertEqual(canvas.winfo_rgb(canvas.cget('background')), canvas.winfo_rgb('blue'))
 
+    def test_removing_owner_erases_its_trail_only(self):
+        s = self.screen
+        obj = Rectangle(s, 0, 0, 10, 10)
+        trail = obj.pen()
+        obj.move(10, 10)
+        trail.stop()
+        trail.start()
+        obj.move(10, 10)
+        other = Pen(s, 0, 0)
+        other.start()
+        other.move(5, 5)
+        other.stop()
+        s.update()
+        canvas = self._widget_canvas()
+        self.assertEqual(len(canvas.find_all()), 4)
+        obj.remove()
+        s.update()
+        self.assertEqual(canvas.find_all(), (s._backend.item_for(other._ref),))
+        s.add(obj)
+        s.update()
+        self.assertEqual(len(canvas.find_all()), 2)
+        s.clear()
+        s.update()
+        self.assertEqual(canvas.find_all(), ())
+
     def test_pen_retains_and_clears_multiple_strokes(self):
         pen = Pen(self.screen, 10, 10)
         pen.start()

@@ -43,7 +43,6 @@ class Pen:
 
         self._drawing = False
 
-        self._history = []  # stores old line _refs for clearing
         self._ref = None  # currentLine
         self._strokes = {}
         self._stroke_visibility = {}
@@ -229,8 +228,6 @@ class Pen:
             self._location = self._coordinates[-1]
             # don't clear coordinates in case they get altered after we are done drawing
 
-        if self._ref is not None:
-            self._history.append(self._ref)
         self._drawing = False
 
     def drawing(self, drawing: bool = None) -> bool:
@@ -254,28 +251,22 @@ class Pen:
 
     # noinspection PyProtectedMember
     def clear(self):
-        """
-        Clear the line from the screen and all history (coordinates).
-        """
-
-        if len(self._coordinates) > 0:
-            self._location = Location(self._coordinates[-1])
-
-        for line in self._history:
-            self._remove_stroke(line)
-        self._history.clear()
+        """Erase all strokes while preserving the current position and drawing state."""
+        self._location = self.location().clone()
+        for render_id in tuple(self._strokes):
+            if self._drawing and render_id == self._ref:
+                continue
+            self._remove_stroke(render_id)
 
         if self._drawing:
-            self._coordinates = [Location(self._location)]
-            if self._ref is not None:
-                self._strokes[self._ref] = self._coordinates
-                self._stroke_visibility[self._ref] = False
-                self._screen._invalidate_render(self._ref)
+            self._coordinates = [self._location.clone()]
+            self._strokes[self._ref] = self._coordinates
+            self._stroke_visibility[self._ref] = False
+            self._screen._invalidate_render(self._ref)
         else:
             self._coordinates = []
-            if self._ref is not None:
-                self._remove_stroke(self._ref)
-                self._ref = None
+            self._ref = None
+            self._screen._pens.discard(self)
 
     def color(self, color: Color = None) -> Color:
         """Get or set the color of the pen's strokes."""
@@ -312,6 +303,7 @@ class Pen:
         return self._top
 
     def _setup(self):
+        self._screen._pens.add(self)
         render_id = self._screen._allocate_render_id()
         self._ref = render_id
         self._strokes[render_id] = self._coordinates
@@ -348,7 +340,6 @@ class Pen:
         self._screen._invalidate_render(self._ref)
 
     def _update_all(self):
-        self._update()
         for render_id in self._strokes:
             self._screen._invalidate_render(render_id)
 
