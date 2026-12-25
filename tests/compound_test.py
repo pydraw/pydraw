@@ -314,6 +314,14 @@ class CompoundObjectTest(unittest.TestCase):
             with self.assertRaises(InvalidArgumentError):
                 inner.contains(point)
 
+    def test_overlap_errors_identify_the_calling_method(self):
+        shape, _, group = self._pair()
+        for obj, method in ((shape, 'Renderable.overlaps()'), (group, 'CompoundObject.overlaps()')):
+            with self.subTest(method=method), self.assertRaises(InvalidArgumentError) as error:
+                obj.overlaps(None)
+            self.assertIn(method, str(error.exception))
+            self.assertIn('expected a Renderable', str(error.exception))
+
     def test_cyclic_membership_is_rejected_before_mutation(self):
         a, b, inner = self._pair()
         outer = CompoundObject(inner)

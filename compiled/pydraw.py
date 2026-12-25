@@ -5546,7 +5546,9 @@ class Renderable(Object):
         """
 
         if not isinstance(other, Renderable):
-            raise TypeError('Passed non-renderable into Renderable#overlaps(), which takes only Renderables!')
+            raise InvalidArgumentError(
+                f'Renderable.overlaps(): expected a Renderable, received {type(other).__name__}.'
+            )
 
         # Visibility only controls drawing. Collisions use the same live geometry.
         bounds = self.bounds()
@@ -8709,7 +8711,9 @@ class CompoundObject(Object):
         """
 
         if not isinstance(other, Renderable):
-            raise TypeError('Passed non-renderable into Renderable#overlaps(), which takes only Renderables!')
+            raise InvalidArgumentError(
+                f'CompoundObject.overlaps(): expected a Renderable, received {type(other).__name__}.'
+            )
 
         return any(obj.overlaps(other) for obj in self._leaf_objects()
                    if isinstance(obj, Renderable))

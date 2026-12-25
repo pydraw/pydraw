@@ -1171,7 +1171,9 @@ class Renderable(Object):
         """
 
         if not isinstance(other, Renderable):
-            raise TypeError('Passed non-renderable into Renderable#overlaps(), which takes only Renderables!')
+            raise InvalidArgumentError(
+                f'Renderable.overlaps(): expected a Renderable, received {type(other).__name__}.'
+            )
 
         # Visibility only controls drawing. Collisions use the same live geometry.
         bounds = self.bounds()
