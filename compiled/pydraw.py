@@ -4329,17 +4329,16 @@ NoneType = type(None)
 class Pen:
     """Draw a trail by moving the pen between points.
 
-    Call :meth:`start` before moving a standalone pen. A pen returned by
-    :meth:`Object.pen` starts drawing automatically.
+    A standalone pen starts paused. Move it to the desired starting point,
+    then call :meth:`start` to draw. A pen returned by :meth:`Object.pen`
+    starts drawing automatically.
     """
 
     def __init__(self, screen: Screen, x: float, y: float, color: Color = Color('black'), width: int = 2, top: bool = False):
         Color._require_solid(color, 'Pen()')
         self._screen = screen
-        self._coordinates = []  # contains all coordinates of the lines
+        self._coordinates = []
         self._location = Location(x, y)  # used for when _drawing = False
-
-        # self._coordinates.append(Location(x, y))
 
         self._color = color
         self._width = width
@@ -4371,60 +4370,8 @@ class Pen:
     def move(self, *, dx: float = ..., dy: float = ...) -> Location: ...
 
     def move(self, *args, **kwargs):
-        """
-        Adds a new coordinate to the pen line with a passed difference from the previous coordinate.
-        Requires coordinates to be len > 0.
-
-        Can take two numbers (dx, dy), a tuple, or a Location
-
-        :param dx: the dx to move by
-        :param dy: the dy to move by
-        :return: the location (after change)
-        """
-
-        diff = (0, 0)
-
-        # Basically we don't have an empty tuple at the start.
-        if len(args) > 0 and (type(args[0]) is float or type(args[0]) is int or type(args[0]) is Location or
-                              type(args[0]) is tuple and not len(args[0]) == 0):
-            if len(args) == 1 and (type(args[0]) is tuple or type(args[0]) is Location):
-                diff = (args[0][0], args[0][1])
-            elif len(args) == 2 and all(type(arg) is float or type(arg) is int for arg in args):
-                diff = (args[0], args[1])
-            else:
-                raise InvalidArgumentError(
-                    'Pen#move(): expected a tuple/Location or two numbers (dx, dy).'
-                )
-        elif len(kwargs) == 0:
-            raise InvalidArgumentError(
-                'Pen#move(): expected a tuple/Location or two numbers (dx, dy).'
-            )
-
-        verify_keywords(kwargs, ('dx', 'dy'), 'Pen#move()', case_sensitive=False)
-        for (name, value) in kwargs.items():
-            if type(value) is not int and type(value) is not float:
-                raise InvalidArgumentError(
-                    'Pen#move(): expected a tuple/Location or two numbers (dx, dy).'
-                )
-
-            name = name.lower()
-            if name == 'dx':
-                diff = (value, diff[1])
-            elif name == 'dy':
-                diff = (diff[0], value)
-
-        if not len(self._coordinates) > 0:
-            raise PydrawError('Pen#move(): cannot move before the Pen has been started.')
-
-        current = self.location()
-        location = Location(current.x() + diff[0], current.y() + diff[1])
-        if self._drawing:
-            self._coordinates.append(location)
-        else:
-            self._location = location
-
-        self._update()
-        return location
+        """Move by an offset and return the new position. A paused pen leaves no mark."""
+        return self._move_to(self.location().clone().move(*args, **kwargs))
 
     @_overload
     def moveto(self, x: float, y: float) -> Location: ...
@@ -4439,61 +4386,16 @@ class Pen:
     def moveto(self, *, x: float = ..., y: float = ...) -> Location: ...
 
     def moveto(self, *args, **kwargs):
-        """
-        Adds a new coordinate to the pen line.
+        """Move to a point and return the new position. A paused pen leaves no mark."""
+        return self._move_to(self.location().clone().moveto(*args, **kwargs))
 
-        Can take two coordinates (x, y), a tuple, or a Location
-
-        :param x: the x to move to
-        :param y: the y to move to
-        :return: the location (after change)
-        """
-
-        # Seed from the effective current position so partial calls work both
-        # while drawing and after the pen has stopped.
-        current = self.location()
-        location = (current.x(), current.y())
-
-        # Basically we don't have an empty tuple at the start.
-        if len(args) > 0 and (type(args[0]) is float or type(args[0]) is int or type(args[0]) is Location or
-                              type(args[0]) is tuple and not len(args[0]) == 0):
-            if len(args) == 1 and (type(args[0]) is tuple or type(args[0]) is Location):
-                location = (args[0][0], args[0][1])
-            elif len(args) == 2 and all(type(arg) is float or type(arg) is int for arg in args):
-                location = (args[0], args[1])
-            else:
-                raise InvalidArgumentError(
-                    'Pen#moveto(): expected a tuple/Location or two numbers (x, y).'
-                )
-        elif len(kwargs) == 0:
-            raise InvalidArgumentError(
-                'Pen#moveto(): expected a tuple/Location or two numbers (x, y).'
-            )
-
-        verify_keywords(kwargs, ('x', 'y'), 'Pen#moveto()', case_sensitive=False)
-        for (name, value) in kwargs.items():
-            if type(value) is not int and type(value) is not float:
-                raise InvalidArgumentError(
-                    'Pen#moveto(): expected a tuple/Location or two numbers (x, y).'
-                )
-
-            name = name.lower()
-            if name == 'x':
-                location = (value, location[1])
-            elif name == 'y':
-                location = (location[0], value)
-
-        if not len(self._coordinates) > 0:
-            raise PydrawError('Pen#moveto(): cannot move before the Pen has been started.')
-
-        new_location = Location(location[0], location[1])
+    def _move_to(self, location):
         if self._drawing:
-            self._coordinates.append(new_location)
+            self._coordinates.append(location)
+            self._update()
         else:
-            self._location = new_location
-
-        self._update()
-        return new_location
+            self._location = location
+        return location
 
     def coordinates(self, *coords: Union[Location, Tuple[float, float]]) -> List[Location]:
         """Get the current stroke's points or replace them with the supplied points."""

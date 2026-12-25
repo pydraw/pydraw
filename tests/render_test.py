@@ -237,6 +237,54 @@ class ScreenRenderingTest(unittest.TestCase):
         self.screen.reset()
         self.assertEqual(self.backend.background, (0, 0, 255))
 
+    def test_brush_input_draws_separate_strokes_from_each_click(self):
+        brush = Pen(self.screen, 0, 0, Color('blue'), width=5)
+
+        def mousedown(location, button):
+            if button == 1:
+                brush.moveto(location)
+                brush.start()
+
+        def mousedrag(location, button):
+            if button == 1:
+                brush.moveto(location)
+
+        def mouseup(location, button):
+            if button == 1:
+                brush.stop()
+
+        self.screen.registry.update(mousedown=mousedown, mousedrag=mousedrag, mouseup=mouseup)
+        for x in (10, 90):
+            self.backend.events.extend([
+                InputEvent('mousedown', (x, 20), 1, None),
+                InputEvent('mousedrag', (x, 50), 1, None),
+                InputEvent('mouseup', (x, 50), 1, None),
+            ])
+            self.screen.update()
+        self.assertEqual([n.points for n in self.backend.nodes.values()],
+                         [((10, 20), (10, 50)), ((90, 20), (90, 50))])
+
+    def test_paused_pen_moves_without_creating_or_changing_strokes(self):
+        pen = Pen(self.screen, 1, 2)
+        self.assertEqual(pen.move(3, 4), Location(4, 6))
+        self.assertEqual(pen.moveto(y=9), Location(4, 9))
+        self.screen.update()
+        self.assertFalse(self.backend.nodes)
+        pen.start()
+        pen.move(1, 1)
+        pen.stop()
+        self.screen.update()
+        pen.moveto(20, 30)
+        self.screen.update()
+        self.assertTrue(self.backend.batches[-1].empty())
+        pen.clear()
+        self.assertEqual(pen.move(dx=5), Location(25, 30))
+        pen.moveto((40, 50))
+        pen.start()
+        pen.move(1, 1)
+        self.screen.update()
+        self.assertEqual([n.points for n in self.backend.nodes.values()], [((40, 50), (41, 51))])
+
     def test_cleanup_removes_active_and_completed_strokes(self):
         s = self.screen
         for action in (s.clear, s.reset, lambda: s.scene(Scene())):
