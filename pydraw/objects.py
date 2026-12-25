@@ -3894,7 +3894,8 @@ class Line(Object):
     def intersects(self, obj) -> bool:
         """
         Check if a line intersects with another line, Renderable, or sequence
-        of ``Location`` vertices.
+        of ``Location`` vertices. Touching an edge or lying entirely inside
+        a shape counts as an intersection, even when its fill is off.
 
         :param obj: Line, Renderable, or list/tuple containing Locations
         :return: Whether the line intersects with the object

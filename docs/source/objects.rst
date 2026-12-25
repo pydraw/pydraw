@@ -7,6 +7,18 @@ Use :meth:`Line.center() <pydraw.objects.Line.center>` to find a line's midpoint
 or :meth:`CompoundObject.center() <pydraw.compound.CompoundObject.center>`
 to find the center of a group.
 
+Line intersections
+------------------
+
+``line.intersects(shape)`` returns ``True`` when the line crosses or touches
+the boundary, or lies entirely inside the shape. This includes shapes drawn
+with ``fill=False``. For example, both endpoints below are inside the box::
+
+    box = Rectangle(screen, 0, 0, 30, 30)
+    line = Line(screen, 5, 5, 20, 10)
+    assert line.intersects(box)
+    assert line.intersects(box.vertices())
+
 Moving a paused pen
 --------------------
 
