@@ -366,15 +366,16 @@ class CompoundObject(Object):
             obj.front()
 
     def back(self) -> None:
-        """
-        Brings the compound object to the back of the Screen
-        (Imagine moving backward on the Z axis)
-
-        :return: None
-        """
-
-        for obj in self._objects.values():
-            obj.back()
+        """Send the group behind other objects, preserving its current stacking order."""
+        leaves, _ = self._transform_members()
+        groups = {}
+        for obj in leaves:
+            if type(obj).back is Object.back:
+                groups.setdefault(obj._screen, []).append(obj._render_id)
+            else:
+                obj.back()
+        for screen, render_ids in groups.items():
+            screen._render_queue.back_group(render_ids)
 
     def add(self, obj: Object, name=None) -> None:
         """

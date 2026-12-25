@@ -87,6 +87,7 @@ class RenderQueue:
     def __init__(self):
         self._next_id = 1
         self._sources = {}
+        self._stack = OrderedDict()
         self._dirty = OrderedDict()
         self._removals = OrderedDict()
         self._fronts = OrderedDict()
@@ -124,11 +125,38 @@ class RenderQueue:
         if render_id in self._sources:
             self._backs.pop(render_id, None)
             self._fronts[render_id] = None
+            self._fronts.move_to_end(render_id)
 
     def back(self, render_id: int) -> None:
         if render_id in self._sources:
             self._fronts.pop(render_id, None)
             self._backs[render_id] = None
+            self._backs.move_to_end(render_id)
+
+    def _apply_stacking(self, stack):
+        # Match the order of operations in present(), including the creation
+        # order of new items and remove/add pairs cancelled within this frame.
+        for key in self._removals:
+            stack.pop(key, None)
+        if len(stack) < len(self._sources):
+            for key in self._dirty:
+                stack.setdefault(key, None)
+        for key in self._backs:
+            stack.move_to_end(key, last=False)
+        for key in self._fronts:
+            stack.move_to_end(key)
+
+    def back_group(self, render_ids) -> None:
+        """Lower the topmost member first so each member keeps its relative position."""
+        # Preview pending changes without committing them before take().
+        stack = self._stack
+        if self._fronts or self._backs or self._removals or len(stack) != len(self._sources):
+            stack = stack.copy()
+            self._apply_stacking(stack)
+        members = set(render_ids)
+        for render_id in reversed(stack):
+            if render_id in members:
+                self.back(render_id)
 
     def translate_group(self, owner, render_ids, dx: float, dy: float) -> None:
         """Queue a relative move for already presented render nodes."""
@@ -159,6 +187,7 @@ class RenderQueue:
             tuple(self._backs),
             tuple(translations),
         )
+        self._apply_stacking(self._stack)
         self._dirty.clear()
         self._removals.clear()
         self._fronts.clear()

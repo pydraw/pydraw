@@ -362,6 +362,55 @@ class CompoundObjectTest(unittest.TestCase):
         comp.front()
         comp.back()
 
+    def test_back_preserves_live_order_for_nested_and_shared_children(self):
+        s = self.screen
+        outside = Rectangle(s, 0, 0, 20, 20)
+        a, b, pair = self._pair()
+        c = Rectangle(s, 0, 0, 20, 20)
+        group = CompoundObject(c, pair, b)
+
+        def check_order(*objects):
+            s.update()
+            self.assertEqual(list(s._backend.nodes), [obj._render_id for obj in objects])
+
+        check_order(outside, a, b, c)
+        group.back()
+        check_order(a, b, c, outside)
+        group.back()
+        check_order(a, b, c, outside)
+        a.front()
+        check_order(b, c, outside, a)
+        group.back()
+        check_order(b, c, a, outside)
+        c.back()
+        group.back()
+        check_order(c, b, a, outside)
+        b.front()
+        group.back()
+        check_order(c, a, b, outside)
+
+    def test_group_back_respects_front_queued_before_creation_and_readding(self):
+        s = self.screen
+        a = Rectangle(s, 0, 0, 10, 10)
+        a.front()
+        b = Rectangle(s, 0, 0, 10, 10)
+        s.update()
+        expected = [b._render_id, a._render_id]
+        self.assertEqual(list(s._backend.nodes), expected)
+        b.remove()
+        s.add(b)
+        CompoundObject(a, b).back()
+        s.update()
+        self.assertEqual(list(s._backend.nodes), expected)
+
+        # An item removed before its first presentation has no existing layer.
+        c, d, pair = self._pair()
+        c.remove()
+        s.add(c)
+        pair.back()
+        s.update()
+        self.assertEqual(list(s._backend.nodes), [d._render_id, c._render_id, *expected])
+
     def _assert_at(self, obj, x, y):
         self.assertAlmostEqual(obj.x(), x)
         self.assertAlmostEqual(obj.y(), y)
