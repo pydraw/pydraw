@@ -111,7 +111,13 @@ class Screen:
         Set the background picture. It survives clear, reset and Scene changes
         until another picture or an explicit background color replaces it.
 
-        :param pic: the path to said picture from the file
+        On Tk, PNG and GIF work directly. JPEG files require Pillow
+        (``pip install pillow``). If loading fails, the previous background
+        stays in place. Catch ``PydrawError`` to handle the failure and continue.
+
+        :param pic: path to the background image
+        :raises InvalidArgumentError: if the path is invalid or Tk cannot read the file
+        :raises UnsupportedError: if the image requires an unavailable dependency or exceeds Pillow's size limit
         :return: None
         """
 

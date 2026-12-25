@@ -1,16 +1,20 @@
 """Built-in Tk backend."""
 
 import math
+import os
 import time
 from itertools import count
 from weakref import ref
 
+from pydraw.errors import InvalidArgumentError, PydrawError, UnsupportedError
 from pydraw.runtime import BackendTerminated, Runtime, ScreenBackend
 from pydraw.events import InputEvent
 from pydraw.render import EllipseNode, ImageNode, PolygonNode, PolylineNode, TextNode
 
 
 class TkBackend(ScreenBackend):
+
+    _NATIVE_FORMATS = ('.png', '.gif', '.ppm', '.pgm')
 
     def supports_group_translation(self):
         return True
@@ -311,9 +315,43 @@ class TkBackend(ScreenBackend):
             self.canvas.coords(item, *coordinates)
             self.canvas.itemconfigure(item, **options)
 
-    def _build_image(self, node):
-        import os
+    @staticmethod
+    def _require_image_file(source, caller):
+        if not os.path.isfile(source):
+            raise InvalidArgumentError(
+                f"{caller}: no file found at '{source}'. Check the file path."
+            )
 
+    def _load_photo(self, source, extension, caller):
+        """Load an unmodified image without retaining it in the sprite cache."""
+        try:
+            # Tk also recognizes native files with no extension.
+            if not extension or extension in self._NATIVE_FORMATS:
+                return self.tk.PhotoImage(master=self.root, file=source)
+
+            from PIL import Image as PILImage, ImageTk
+            try:
+                with PILImage.open(source) as original:
+                    image = original.convert('RGBA')
+            except PILImage.DecompressionBombError:
+                raise UnsupportedError(
+                    f"{caller}: '{source}' exceeds Pillow's image size limit. Use a smaller image."
+                ) from None
+            return ImageTk.PhotoImage(image=image, master=self.root)
+        except ImportError:
+            raise UnsupportedError(
+                f"{caller}: '{source}' requires Pillow. Install it with 'pip install pillow'."
+            ) from None
+        except PermissionError:
+            raise InvalidArgumentError(
+                f"{caller}: permission denied reading '{source}'."
+            ) from None
+        except (self.tk.TclError, OSError, ValueError, SyntaxError, EOFError):
+            raise InvalidArgumentError(
+                f"{caller}: cannot read '{source}'. The image may be damaged or in an unsupported format."
+            ) from None
+
+    def _build_image(self, node):
         # A drag can pass through zero. Keep the canvas item and its layer,
         # but detach the bitmap until the image has area again.
         if not node.width or not node.height:
@@ -326,7 +364,6 @@ class TkBackend(ScreenBackend):
         flip_y = node.flip_y != (node.width < 0)
         extension = os.path.splitext(node.source)[1].lower()
         intrinsic = self.measure_image(node.source)
-        native = extension in ('.png', '.gif', '.ppm')
         transformed = (
             target_size != intrinsic
             or node.rotation % 360 != 0
@@ -336,14 +373,14 @@ class TkBackend(ScreenBackend):
             or flip_y
             or node.frame >= 0
         )
-        if native and not transformed:
-            return self.source_images[node.source]
+        if not transformed:
+            if extension in self._NATIVE_FORMATS:
+                return self.source_images[node.source]
+            return self._load_photo(node.source, extension, 'Image()')
 
         try:
             from PIL import Image as PILImage, ImageOps, ImageTk
         except ImportError:
-            from pydraw.errors import UnsupportedError
-
             raise UnsupportedError(
                 'Image rendering modifications require Pillow on the Tk backend.'
             )
@@ -353,8 +390,6 @@ class TkBackend(ScreenBackend):
                 try:
                     original.seek(node.frame)
                 except EOFError:
-                    from pydraw.errors import PydrawError
-
                     raise PydrawError(
                         "Image: no frame {} exists for '{}'".format(
                             node.frame, node.source,
@@ -410,20 +445,22 @@ class TkBackend(ScreenBackend):
                 self.background_item = None
                 self.background_ref = None
             return
-        self.background_ref = self.tk.PhotoImage(master=self.root, file=source)
+        # Decode the replacement before touching the current canvas item.
+        # Reload even the same path, as the file might have changed on disk.
+        self._require_image_file(source, 'Screen.picture()')
+        extension = os.path.splitext(source)[1].lower()
+        photo = self._load_photo(source, extension, 'Screen.picture()')
         width, height = self.canvas_size()
         if self.background_item is None:
             self.background_item = self.canvas.create_image(
                 width / 2,
                 height / 2,
-                image=self.background_ref,
+                image=photo,
             )
         else:
+            self.canvas.itemconfigure(self.background_item, image=photo)
             self.canvas.coords(self.background_item, width / 2, height / 2)
-            self.canvas.itemconfigure(
-                self.background_item,
-                image=self.background_ref,
-            )
+        self.background_ref = photo
         self.canvas.tag_lower(self.background_item)
 
     @staticmethod
@@ -494,8 +531,6 @@ class TkBackend(ScreenBackend):
             ImageGrab.grab().crop((x1, y1, x2, y2)).save(filename)
             return filename
         except Exception as error:
-            from pydraw.errors import UnsupportedError
-
             raise UnsupportedError(
                 "Screen#grab(): Pillow is required. Install it with 'pip install pillow'."
             ) from error
@@ -519,35 +554,22 @@ class TkBackend(ScreenBackend):
         return width, measured_font.metrics('linespace')
 
     def measure_image(self, source):
-        import os
-
         extension = os.path.splitext(source)[1].lower()
         if not extension:
-            from pydraw.errors import PydrawError
-
             raise PydrawError('Image(): path must include a file extension.')
-        if not os.path.isfile(source):
-            from pydraw.errors import InvalidArgumentError
-
-            raise InvalidArgumentError(
-                "Image(): path does not reference an existing file: '{}'.".format(
-                    source
-                )
-            )
-        if extension in ('.png', '.gif', '.ppm'):
+        self._require_image_file(source, 'Image()')
+        if extension in self._NATIVE_FORMATS:
             image = self.source_images.get(source)
             if image is None:
-                image = self.tk.PhotoImage(master=self.root, file=source)
+                image = self._load_photo(source, extension, 'Image()')
                 self.source_images[source] = image
             return image.width(), image.height()
 
         try:
             from PIL import Image as PILImage
         except ImportError:
-            from pydraw.errors import UnsupportedError
-
             raise UnsupportedError(
-                'Pillow is required for formats other than PNG, GIF, and PPM.'
+                'Pillow is required for formats other than PNG, GIF, PPM, and PGM.'
             )
         with PILImage.open(source) as image:
             return image.size
@@ -556,15 +578,11 @@ class TkBackend(ScreenBackend):
         try:
             from PIL import Image as PILImage
         except ImportError:
-            from pydraw.errors import UnsupportedError
-
             raise UnsupportedError('Animated image control requires Pillow.')
 
         with PILImage.open(source) as image:
             frames = getattr(image, 'n_frames', 1)
         if frames <= 1:
-            from pydraw.errors import PydrawError
-
             raise PydrawError('Image#load(): image is not animated.')
         return frames
 

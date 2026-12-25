@@ -10,8 +10,13 @@ screen, object, and input suites.
 """
 
 import gc
+import importlib.util
 import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 from pydraw import (
     Color,
@@ -24,15 +29,19 @@ from pydraw import (
     Oval,
     Pen,
     Polygon,
+    PydrawError,
     Rectangle,
     RoundedRectangle,
     Screen,
     Text,
     Triangle,
+    UnsupportedError,
 )
 
 
 PNG = os.path.join(os.path.dirname(__file__), '..', 'images', 'earth.png')
+GIF = os.path.join(os.path.dirname(PNG), 'pacman.gif')
+JPG = os.path.join(os.path.dirname(PNG), 'cool_barry.jpg')
 
 
 class RenderCompatibilityTest(unittest.TestCase):
@@ -405,6 +414,99 @@ class RenderCompatibilityTest(unittest.TestCase):
             self.assertEqual(order[-1], backend.item_for(line._render_id))
             self.assertEqual(order[1:3], (backend.item_for(box._render_id),
                                           backend.item_for(label._render_id)))
+
+    def test_native_backgrounds_work_without_pillow_and_explain_missing_dependency(self):
+        s = self.screen
+        backend = s._backend
+        with mock.patch.dict(sys.modules, {'PIL': None}):
+            s.picture(PNG)
+            s.picture(GIF)
+            photo = backend.background_ref
+            self.assertIsInstance(photo, backend.tk.PhotoImage)
+            with self.assertRaises(UnsupportedError) as error:
+                s.picture(JPG)
+            self.assertIn('pip install pillow', str(error.exception))
+            self.assertIn(JPG, str(error.exception))
+            self.assertIs(backend.background_ref, photo)
+            self.assertEqual(backend.canvas.itemcget(backend.background_item, 'image'), str(photo))
+
+    def test_picture_errors_preserve_previous_background_and_allow_retry(self):
+        s = self.screen
+        backend = s._backend
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'sky.png'
+            with self.assertRaises(InvalidArgumentError) as error:
+                s.picture(str(path))
+            self.assertIn('Screen.picture()', str(error.exception))
+            self.assertIn(str(path), str(error.exception))
+            self.assertFalse(s._has_background_image)
+            self.assertIsNone(backend.background_item)
+
+            path.write_bytes(Path(PNG).read_bytes())
+            s.picture(str(path))
+            background = backend.background_item
+            previous = backend.background_ref
+            path.write_bytes(b'not a png')
+            with self.assertRaises(InvalidArgumentError) as error:
+                s.picture(str(path))
+            self.assertIn(str(path), str(error.exception))
+            self.assertIs(backend.background_ref, previous)
+            self.assertEqual(backend.canvas.itemcget(background, 'image'), str(previous))
+            path.unlink()
+            with self.assertRaises(InvalidArgumentError):
+                s.picture(str(path))
+            self.assertIs(backend.background_ref, previous)
+            self.assertTrue(s._has_background_image)
+            s.update()
+            s.picture(GIF)
+            self.assertIsNot(backend.background_ref, previous)
+            self.assertEqual(backend.canvas.find_all(), (background,))
+
+    @unittest.skipUnless(importlib.util.find_spec('PIL'), 'Pillow not installed')
+    def test_jpeg_background_replacement_layering_and_cleanup(self):
+        from PIL import Image as PILImage
+
+        s = self.screen
+        backend = s._backend
+        canvas = backend.canvas
+        s.picture(PNG)
+        background = backend.background_item
+        box = Rectangle(s, 0, 0, 10, 10)
+        line = Line(s, 0, 0, 20, 20)
+        group = CompoundObject(box, line)
+        s.update()
+        with TemporaryDirectory() as directory:
+            for suffix, color in (('.jpg', 'red'), ('.jpeg', 'blue')):
+                old_name = canvas.itemcget(background, 'image')
+                path = Path(directory) / ('sky' + suffix)
+                PILImage.new('RGB', (12, 8), color).save(path)
+                s.picture(str(path))
+                box.back()
+                group.back()
+                s.update()
+                self.assertEqual(canvas.find_all(), (background, self._item_for(box), self._item_for(line)))
+                self.assertEqual(canvas.coords(background), [160, 100])
+                name = canvas.itemcget(background, 'image')
+                self.assertNotIn(old_name, canvas.tk.call('image', 'names'))
+                with PILImage.open(path) as expected:
+                    self.assertEqual(canvas.tk.call(name, 'get', 0, 0), expected.getpixel((0, 0)))
+                self.assertNotIn(str(path), backend.source_images)
+
+            with mock.patch.object(PILImage, 'MAX_IMAGE_PIXELS', 1):
+                with self.assertRaisesRegex(UnsupportedError, 'size limit'):
+                    s.picture(str(path))
+            self.assertEqual(canvas.itemcget(background, 'image'), name)
+
+            # A truncated JPEG can have a readable header and fail only on decode.
+            path.write_bytes(path.read_bytes()[:-8])
+            with self.assertRaises(PydrawError) as error:
+                s.picture(str(path))
+            self.assertIn(str(path), str(error.exception))
+            self.assertEqual(canvas.itemcget(background, 'image'), name)
+            self.assertIn(name, canvas.tk.call('image', 'names'))
+        s.color(Color('white'))
+        self.assertNotIn(name, canvas.tk.call('image', 'names'))
+        self.assertNotIn(background, canvas.find_all())
 
     def test_setting_a_color_releases_only_the_background_picture(self):
         s = self.screen
