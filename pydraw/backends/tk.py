@@ -164,7 +164,10 @@ class TkBackend(ScreenBackend):
         for render_id in frame.backs:
             item = self.items.get(render_id)
             if item is not None:
-                self.canvas.tag_lower(item)
+                if self.background_item is None:
+                    self.canvas.tag_lower(item)
+                else:
+                    self.canvas.tag_raise(item, self.background_item)
         for render_id in frame.fronts:
             item = self.items.get(render_id)
             if item is not None:

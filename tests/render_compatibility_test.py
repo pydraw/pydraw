@@ -359,6 +359,31 @@ class RenderCompatibilityTest(unittest.TestCase):
         self.screen.update()
         self.assertIsNotNone(self.screen._backend.item_for(line._render_id))
 
+    def test_back_keeps_objects_and_groups_above_background(self):
+        # Isolate the picture from the shared screen used by the other tests.
+        screen = Screen(320, 200)
+        self.addCleanup(screen._backend.close)
+        screen.picture(PNG)
+        backend = screen._backend
+        background = backend.background_item
+        box = Rectangle(screen, 20, 20, 80, 60)
+        line = Line(screen, 10, 10, 120, 90)
+        label = Text(screen, 'test', 10, 10)
+        screen.update()
+        line.back()
+        screen.update()
+        self.assertEqual(backend.canvas.find_all()[:2], (background, backend.item_for(line._render_id)))
+
+        group = CompoundObject(box, label)
+        for _ in range(2):
+            group.back()
+            screen.update()
+            order = backend.canvas.find_all()
+            self.assertEqual(order[0], background)
+            self.assertEqual(order[-1], backend.item_for(line._render_id))
+            self.assertEqual(order[1:3], (backend.item_for(box._render_id),
+                                          backend.item_for(label._render_id)))
+
     def test_rejected_colors_leave_tk_screen_usable(self):
         s = self.screen
         s.color(Color('blue'))
