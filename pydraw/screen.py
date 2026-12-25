@@ -795,6 +795,10 @@ class Screen:
         Inspect the caller's module for input functions and register them as
         callbacks. The input type is determined by each function's name.
 
+        For mousedown, mouseup and mousedrag, accept both location and
+        button, just location, or no arguments. A handler with ``*args``
+        receives both values in that order.
+
         Allowed Names:
           - mousedown
           - mouseup
@@ -901,71 +905,50 @@ class Screen:
 
         self.registry['keypress'](self.Key(key.lower()))
 
-    def _mousedown(self, button, location) -> None:
+    def _dispatch_pointer(self, kind, button, location) -> None:
         self._mouse = location
-
-        if 'mousedown' not in self.registry:
+        if kind not in self.registry:
             return
 
-        signature = inspect.signature(self.registry['mousedown'])
-        keys = list(signature.parameters.keys())
+        handler = self.registry[kind]
+        signature = inspect.signature(handler)
+        positional = [p.name for p in signature.parameters.values()
+                      if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+        legacy = positional[:2] == ['button', 'location']
+        pair = (button, location) if legacy else (location, button)
 
-        if len(keys) == 1:
-            self.registry['mousedown'](location)
-            return
-        if keys[0] == "button" and keys[1] == "location":
-            self.registry['mousedown'](button, location)
-            print("[WARNING] in `mousedown` | Argument Pattern: (button, location) has been deprecated, "
-                  "please use (location, button) instead.")
+        # Bind before invoking the handler so a TypeError in student code
+        # propagates unchanged and the handler is never called twice.
+        for args, kwargs in ((pair, {}), ((location,), {'button': button}),
+                             ((location,), {}), ((), {})):
+            try:
+                signature.bind(*args, **kwargs)
+            except TypeError:
+                continue
+            handler(*args, **kwargs)
+            if legacy:
+                print(f"[WARNING] in `{kind}` | Argument Pattern: (button, location) has been deprecated, "
+                      "please use (location, button) instead.")
             return
 
-        self.registry['mousedown'](location, button)
+        raise InvalidArgumentError(
+            f'{kind}(): expected {kind}(location, button), {kind}(location), or {kind}().'
+        )
+
+    def _mousedown(self, button, location) -> None:
+        self._dispatch_pointer('mousedown', button, location)
 
     def _mouseup(self, button, location) -> None:
-        self._mouse = location
+        self._dispatch_pointer('mouseup', button, location)
 
-        if 'mouseup' not in self.registry:
-            return
-
-        signature = inspect.signature(self.registry['mouseup'])
-        keys = list(signature.parameters.keys())
-
-        if len(keys) == 1:
-            self.registry['mouseup'](location)
-            return
-        if keys[0] == "button" and keys[1] == "location":
-            self.registry['mouseup'](button, location)
-            print("[WARNING] in `mouseup` | Argument Pattern: (button, location) has been deprecated, "
-                  "please use (location, button) instead.")
-            return
-
-        self.registry['mouseup'](location, button)
+    def _mousedrag(self, button, location) -> None:
+        self._dispatch_pointer('mousedrag', button, location)
 
     def _mouseclick(self, button, location) -> None:
         if 'mouseclick' not in self.registry:
             return
 
         self.registry['mouseclick'](button, location)
-
-    def _mousedrag(self, button, location) -> None:
-        self._mouse = location
-
-        if 'mousedrag' not in self.registry:
-            return
-
-        signature = inspect.signature(self.registry['mousedrag'])
-        keys = list(signature.parameters.keys())
-
-        if len(keys) == 1:
-            self.registry['mousedrag'](location)
-            return
-        if keys[0] == "button" and keys[1] == "location":
-            self.registry['mousedrag'](button, location)
-            print("[WARNING] in `mousedrag` | Argument Pattern: (button, location) has been deprecated, "
-                  "please use (location, button) instead.")
-            return
-
-        self.registry['mousedrag'](location, button)
 
     def _mousemove(self, location) -> None:
         # We will update our internal storage of the mouse-location no matter what
