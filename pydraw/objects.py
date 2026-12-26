@@ -34,6 +34,7 @@ class Pen:
     """
 
     def __init__(self, screen: Screen, x: float, y: float, color: Color = Color('black'), width: int = 2, top: bool = False):
+        verify(screen, Screen, width, int, top, bool)
         Color._require_solid(color, 'Pen()')
         self._screen = screen
         self._coordinates = []
@@ -267,7 +268,7 @@ class Object:
                 parent._invalidate_bounds()
 
     def __init__(self, screen: Screen, x: float = 0, y: float = 0, location: Location = None):
-        verify(screen, Screen, x, (float, int), y, (float, int), location, Location)
+        verify(screen, Screen, x, (float, int), y, (float, int), location, (Location, None))
 
         self._screen = screen
         self._location = location if location is not None else Location(x, y)
@@ -528,12 +529,8 @@ class Renderable(Object):
                  rotation: float = 0,
                  visible: bool = True,
                  location: Location = None):
-        verify(width, (float, int), height, (float, int), color, Color, border, Color,
+        verify(width, (float, int), height, (float, int), color, Color, border, (Color, None),
                fill, bool, rotation, (float, int), visible, bool)
-        if any(value is None for value in (width, height, color, fill, rotation, visible)):
-            raise InvalidArgumentError(
-                f'{type(self).__name__}(): width, height, color, fill, rotation, and visible cannot be None.'
-            )
         super().__init__(screen, x, y, location)
         self._width = width
         self._height = height
@@ -1600,12 +1597,8 @@ class CustomPolygon(CustomRenderable):
                  fill: bool = True,
                  rotation: float = 0,
                  visible: bool = True):
-        verify(screen, Screen, color, Color, border, Color, fill, bool,
+        verify(screen, Screen, color, Color, border, (Color, None), fill, bool,
                rotation, (float, int), visible, bool)
-        if any(value is None for value in (screen, color, fill, rotation, visible)):
-            raise InvalidArgumentError(
-                'CustomPolygon(): screen, color, fill, rotation, and visible cannot be None.'
-            )
         if not isinstance(vertices, (list, tuple)) or len(vertices) < 3:
             raise InvalidArgumentError(
                 'CustomPolygon(): expected at least three vertices.'
@@ -2277,9 +2270,7 @@ class Image(Renderable):
                              width, height, color, border, rotation, visible)
 
     def _init_image(self, screen, image, x, y, width, height, color, border, rotation, visible):
-        verify(color, Color, border, Color, rotation, (float, int), visible, bool)
-        if rotation is None or visible is None:
-            raise InvalidArgumentError('Image(): rotation and visible cannot be None.')
+        verify(color, (Color, None), border, (Color, None), rotation, (float, int), visible, bool)
         self._image_name = image
 
         self._width, self._height = screen._active_backend.measure_image(image)
@@ -2847,7 +2838,7 @@ class Text(CustomRenderable):
                visible, bool)
 
         Color._require_solid(color, 'Text()')
-        if align is None or align.lower() not in self._aligns:
+        if align.lower() not in self._aligns:
             raise InvalidArgumentError(
                 f"Text(): expected align 'left', 'center', or 'right'; received {align!r}."
             )

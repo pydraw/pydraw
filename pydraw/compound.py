@@ -277,7 +277,7 @@ class CompoundObject(Object):
         :return: None
         """
 
-        verify(angle_diff, (float, int), pivot, Location)
+        verify(angle_diff, (float, int), pivot, (Location, None))
 
         if angle_diff == 0:
             return

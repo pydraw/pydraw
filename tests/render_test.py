@@ -747,5 +747,58 @@ class TkImageErrorTest(unittest.TestCase):
             self.assertIn(str(good), str(err.exception))
 
 
+class VerifyTypeTest(unittest.TestCase):
+
+    def test_verify_type_requires_explicit_none_allowance(self):
+        from pydraw import verify, verify_type
+
+        self.assertFalse(verify_type(None, int))
+        self.assertFalse(verify_type(None, (int, float)))
+        self.assertFalse(verify_type(True, int))
+        self.assertTrue(verify_type(None, None))
+        self.assertTrue(verify_type(None, type(None)))
+        self.assertTrue(verify_type(None, (int, None)))
+        self.assertTrue(verify_type(None, (int, type(None))))
+        self.assertTrue(verify_type(5, (int, None)))
+
+        verify(None, (int, None), 3, int)
+        with self.assertRaises(InvalidArgumentError):
+            verify(None, int)
+
+    def test_required_parameters_reject_none_while_optional_none_defaults_work(self):
+        with mock.patch('pydraw.screen._default_runtime', return_value=RecordingRuntime()):
+            screen = Screen(320, 200)
+            with self.assertRaises(InvalidArgumentError):
+                Screen(None, 200)
+
+        rect = Rectangle(screen, 0, 0, 20, 20, border=None)
+        img = Image(screen, 'sprite.png', 0, 0, 20, 20, color=None, border=None)
+        group = CompoundObject(rect)
+        screen.grid(rows=None, cols=2, helpers=False)
+        screen.toggle_grid(None)
+        group.rotate(15, pivot=None)
+
+        for call in (
+            lambda: screen.resize(None, 100),
+            lambda: screen.alert(None),
+            lambda: screen.prompt(None),
+            lambda: screen.grid(cellsize=None),
+            lambda: screen.grid(helpers=None),
+            lambda: rect.rotate(None),
+            lambda: rect.transform((None, 20, 0)),
+            lambda: RoundedRectangle(screen, 0, 0, 20, 20, radius=None),
+            lambda: Text(screen, 'hi', 0, 0, size=None),
+            lambda: img.flip(None),
+            lambda: img.color(Color('red'), alpha=None),
+            lambda: Line(screen, 0, 0, 10, 10, thickness=None),
+            lambda: Line(screen, 0, 0, 10, 10, visible=None),
+            lambda: Pen(screen, 0, 0, width=None),
+            lambda: Pen(screen, 0, 0, top=None),
+            lambda: group.rotate(None),
+        ):
+            with self.subTest(call=call), self.assertRaises(InvalidArgumentError):
+                call()
+
+
 if __name__ == '__main__':
     unittest.main()

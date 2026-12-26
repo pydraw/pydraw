@@ -270,13 +270,13 @@ class Screen:
         """
         from pydraw import Line, Text
 
-        verify(rows, int, cols, int, cellsize, tuple, helpers, bool)
+        verify(rows, (int, None), cols, (int, None), cellsize, tuple, helpers, bool)
         width, height = self.width(), self.height()
         if rows is not None and not 1 <= rows <= height:
             raise InvalidArgumentError('Screen#grid(): rows must be between 1 and the screen height.')
         if cols is not None and not 1 <= cols <= width:
             raise InvalidArgumentError('Screen#grid(): cols must be between 1 and the screen width.')
-        if cellsize is None or len(cellsize) != 2 or any(
+        if len(cellsize) != 2 or any(
                 type(step) not in (int, float) or not 1 <= step < math.inf for step in cellsize):
             raise InvalidArgumentError('Screen#grid(): expected a finite cell width and height of at least 1 pixel.')
 
@@ -316,7 +316,7 @@ class Screen:
 
     def toggle_grid(self, value=None):
         """Toggle grid visibility, or explicitly show (``True``) or hide (``False``) it."""
-        verify(value, bool)
+        verify(value, (bool, None))
         if value is None:
             value = not self._gridstate
         if self._gridstate is None:
