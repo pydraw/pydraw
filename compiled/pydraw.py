@@ -4128,17 +4128,19 @@ class Screen:
         self._backend.listen()
 
     class Key:
-        """A key passed to a keyboard callback. Compare it directly with a string."""
+        """A key passed to a keyboard callback.
+
+        String comparisons ignore case, so ``key == 'Left'`` and ``key == 'left'``
+        work equally well. Lists can hold Key objects directly. For a set or
+        dictionary key, use ``str(key)`` to get the lowercase name. Key objects
+        are intentionally unhashable.
+        """
 
         def __init__(self, key: str):
             self._key = key
 
         def key(self) -> str:
-            """
-            Returns the string for the key.
-
-            :return: the key in ascii
-            """
+            """Return the key name, equivalent to ``str(key)``."""
             return self._key
 
         def __repr__(self):
@@ -4154,12 +4156,7 @@ class Screen:
             return other + str(self)
 
         def __eq__(self, obj) -> bool:
-            """
-            Overrides the equals operator so that we can compare with strings! Fantastic!
-
-            :param obj: the object to compare to
-            :return: if the key is equal to the object.
-            """
+            """Compare key names exactly with other Keys and ignore case with strings."""
             if type(obj) is self.__class__:
                 return obj.key() == self.key()
             elif type(obj) is str:

@@ -61,6 +61,42 @@ class InputTest(unittest.TestCase):
         self.assertEqual(_events[1][0], 'keyup')
         self.assertEqual(_events[1][1], 'b')
 
+    def test_key_comparisons_and_list_membership_ignore_string_case(self):
+        self.screen._keydown('Left')
+        self.screen._keyup('LEFT')
+        pressed, released = (event[1] for event in _events)
+        self.assertEqual(pressed, 'left')
+        self.assertEqual('LEFT', pressed)
+        self.assertNotEqual(pressed, 'right')
+        held = [pressed]
+        self.assertIn('Left', held)
+        held.remove(released)
+        self.assertEqual(held, [])
+
+    def test_callback_keys_require_conversion_for_set_and_dict_keys(self):
+        self.screen._keydown('Left')
+        key = _events[0][1]
+        with self.assertRaises(TypeError):
+            set().add(key)
+        with self.assertRaises(TypeError):
+            {'left': -3}.get(key)
+        self.assertEqual(str(key), 'left')
+        self.assertEqual(key.key(), str(key))
+
+    def test_held_key_names_support_repeats_simultaneous_keys_and_release(self):
+        held = set()
+        steps = {'left': -3, 'right': 3}
+        self.screen.registry['keydown'] = lambda key: held.add(str(key))
+        self.screen.registry['keyup'] = lambda key: held.discard(str(key))
+        for name in ('Left', 'LEFT', 'Right'):
+            self.screen._keydown(name)
+        self.assertEqual(held, {'left', 'right'})
+        self.assertEqual(sum(steps[name] for name in held), 0)
+        self.screen._keyup('RIGHT')
+        self.screen._keyup('right')
+        self.assertEqual(held, {'left'})
+        self.assertEqual(sum(steps[name] for name in held), -3)
+
     def test_mouse_button_events(self):
         self.screen._mousedown(0, Location(10, 20))
         self.screen._mouseup(1, Location(30, 40))

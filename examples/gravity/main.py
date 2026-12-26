@@ -55,6 +55,8 @@ ship.move(-ship.width() / 2, -ship.height() / 2)
 
 dx = 0
 dy = 0
+# A set keeps one entry per held key, even when keydown repeats. Store the
+# lowercase str(key) on press and use the same name on release and each frame.
 keys = set()
 
 

@@ -8,6 +8,7 @@ less-travelled corners:
   * center(centroid=..) -- centroid vs. bounding-box center.
   * Renderable.rotate   -- spinning individual shapes (the asteroids).
   * keydown + keyup     -- tracking *held* keys for smooth, continuous control.
+  * Dictionary lookup   -- mapping individual key presses to functions.
   * screen.toggle_grid  -- the built-in reference grid.
   * screen.sleep(delta) -- frame pacing with the delta-time feature.
   * Color.random()      -- random colors on impact.
@@ -106,24 +107,29 @@ def recenter():
     ship.move(cx - box.x(), cy - box.y())
 
 
+def full_stop():
+    velocity[0] = velocity[1] = 0.0
+
+
+# Store the functions themselves so a key press can call the matching action.
+actions = {"g": screen.toggle_grid, "space": full_stop}
 held = set()
 crashes = 0
 crash_timer = 0  # frames of red-flash remaining after an impact
 
 
 def keydown(key):
-    global crash_timer
+    # A Key compares directly with strings, but sets and dictionaries need
+    # hashable keys. str(key) gives us the lowercase name for both lookups.
     name = str(key)
-
-    if name == "g":
-        screen.toggle_grid()
-    elif name == "space":
-        velocity[0] = velocity[1] = 0.0
+    if name in actions:
+        actions[name]()
     else:
         held.add(name)
 
 
 def keyup(key):
+    # Action keys never enter held, so discard is safer than remove here.
     held.discard(str(key))
 
 
