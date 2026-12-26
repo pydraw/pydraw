@@ -3699,32 +3699,6 @@ class Screen:
 
         return tuple(self._gridlines)
 
-    def _redraw_grid(self):
-        """
-        An internal method to redraw the grid to the screen after screen.clear() is called.
-        """
-        # from pydraw import Line, Text
-
-        new_lines = []
-        for line in self._gridlines:
-            new_line = Line(self, line.pos1(), line.pos2(), color=line.color())
-            line.remove()
-            self._objects.remove(new_line)  # Still don't want this in the main objects list.
-            new_lines.append(new_line)
-
-        new_helpers = []
-        for helper in self._helpers:
-            new_helper = Text(self, helper.text(), helper.x(), helper.y(), color=helper.color(), size=helper.size())
-            helper.remove()
-            self._objects.remove(new_helper)
-            new_helpers.append(new_helper)
-
-        self._gridlines.clear()
-        self._gridlines = new_lines
-
-        self._helpers.clear()
-        self._helpers = new_helpers
-
     def grab(self, filename: str = None) -> str:
         """
         Grabs a screenshot of the image and saves it to the directory with the specified filename!
@@ -4381,12 +4355,6 @@ class Screen:
 
     def _mousedrag(self, button, location) -> None:
         self._dispatch_pointer('mousedrag', button, location)
-
-    def _mouseclick(self, button, location) -> None:
-        if 'mouseclick' not in self.registry:
-            return
-
-        self.registry['mouseclick'](button, location)
 
     def _mousemove(self, location) -> None:
         # We will update our internal storage of the mouse-location no matter what
