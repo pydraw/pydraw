@@ -3308,17 +3308,26 @@ class TkBackend(ScreenBackend):
     def grab(self, filename):
         try:
             from PIL import ImageGrab
+        except ImportError:
+            raise UnsupportedError(
+                "Screen#grab(): Pillow is required. Install it with 'pip install pillow'."
+            ) from None
 
+        try:
             width, height = self.canvas_size()
             x1 = self.canvas.winfo_rootx()
             y1 = self.canvas.winfo_rooty()
-            x2 = x1 + width
-            y2 = y1 + height
+        except self.tk.TclError:
+            self._tk_failure('capture the screen')
+
+        x2 = x1 + width
+        y2 = y1 + height
+        try:
             ImageGrab.grab().crop((x1, y1, x2, y2)).save(filename)
             return filename
-        except Exception as error:
-            raise UnsupportedError(
-                "Screen#grab(): Pillow is required. Install it with 'pip install pillow'."
+        except OSError as error:
+            raise PydrawError(
+                f"Screen#grab(): could not save screenshot to '{filename}'."
             ) from error
 
     def measure_text(self, text, font, size, bold, italic):

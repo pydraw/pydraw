@@ -893,6 +893,41 @@ class TkBoundaryErrorTest(unittest.TestCase):
                         call()
                 self.assertEqual(exited.exception.code, 0)
 
+    def test_grab_distinguishes_missing_pillow_tk_errors_closure_and_save_errors(self):
+        import sys
+        from pydraw.errors import UnsupportedError
+        from pydraw.runtime import BackendTerminated
+
+        backend = self._fake_tk_backend()
+        backend.canvas.winfo_rootx.return_value = 10
+        backend.canvas.winfo_rooty.return_value = 20
+
+        with mock.patch.dict(sys.modules, {'PIL': None, 'PIL.ImageGrab': None}):
+            with self.assertRaisesRegex(UnsupportedError, 'pip install pillow'):
+                backend.grab('shot.png')
+
+        fake_grab = mock.Mock()
+        fake_pil = mock.Mock(ImageGrab=fake_grab)
+        with mock.patch.dict(sys.modules, {'PIL': fake_pil, 'PIL.ImageGrab': fake_grab}):
+            # Live TclError routes through _tk_failure.
+            backend.canvas.winfo_rootx.side_effect = backend.tk.TclError('bad widget')
+            with self.assertRaisesRegex(PydrawError, 'capture the screen'):
+                backend.grab('shot.png')
+
+            # Closed window raises BackendTerminated instead of blaming Pillow.
+            backend.closed = True
+            with self.assertRaises(BackendTerminated):
+                backend.grab('shot.png')
+
+            # Save OSError raises PydrawError naming the file, not UnsupportedError.
+            backend.closed = False
+            backend.canvas.winfo_rootx.side_effect = None
+            fake_grab.grab.return_value.crop.return_value.save.side_effect = FileNotFoundError('no dir')
+            with self.assertRaises(PydrawError) as raised:
+                backend.grab('/missing/shot.png')
+            self.assertNotIsInstance(raised.exception, UnsupportedError)
+            self.assertIn('/missing/shot.png', str(raised.exception))
+
 
 if __name__ == '__main__':
     unittest.main()
