@@ -82,6 +82,24 @@ Object reference
 Compound objects
 ----------------
 
+You can test a group against a shape or another group in either order.
+Only the shapes in each group count, so an object can pass through a gap::
+
+    left = Rectangle(screen, 0, 0, 20, 40)
+    right = Rectangle(screen, 80, 0, 20, 40)
+    gate = CompoundObject(left, right)
+    ball = Oval(screen, 40, 10, 20, 20)
+    assert not gate.overlaps(ball)
+
+    ball.move(20, 0)
+    assert ball.overlaps(gate)  # Touching the right post counts.
+    player = CompoundObject(ball)
+    assert gate.overlaps(player)
+
+Nested groups work the same way. Hidden shapes still participate, and a
+shape shared by two groups counts as a collision. Lines are skipped. Use
+``line.intersects(shape)`` to test a line against an individual shape.
+
 .. automodule:: pydraw.compound
    :members:
    :undoc-members:

@@ -18,6 +18,9 @@ from pydraw.render import EllipseNode, ImageNode, PolygonNode, PolylineNode, Tex
 
 from pydraw.overload import overload
 
+if TYPE_CHECKING:
+    from .compound import CompoundObject
+
 _NORMALIZED_SHAPE_SIZE = 20
 NoneType = type(None)
 
@@ -1162,17 +1165,17 @@ class Renderable(Object):
 
         return not (count % 2 == 0)
 
-    def overlaps(self, other: 'Renderable') -> bool:
-        """
-        Returns if this object is overlapping with the passed object.
-
-        :param other: another Renderable instance.
-        :return: true if they are overlapping, false if not.
-        """
+    def overlaps(self, other: 'Union[Renderable, CompoundObject]') -> bool:
+        """Test for contact with a shape or any renderable member of a group."""
 
         if not isinstance(other, Renderable):
+            # CompoundObject imports Renderable. Defer this import until both exist.
+            from pydraw.compound import CompoundObject
+
+            if isinstance(other, CompoundObject):
+                return other.overlaps(self)
             raise InvalidArgumentError(
-                f'Renderable.overlaps(): expected a Renderable, received {type(other).__name__}.'
+                f'Renderable.overlaps(): expected a Renderable or CompoundObject, received {type(other).__name__}.'
             )
 
         # Visibility only controls drawing. Collisions use the same live geometry.
