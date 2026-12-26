@@ -72,6 +72,7 @@ class Screen:
         self._scene_frame_time = None
 
         self.registry = {}  # The input function registry (stores input callbacks)
+        self._pointer_cache = {}
 
     def title(self, title: str = None) -> str:
         """
@@ -569,6 +570,7 @@ class Screen:
             scene._activate(self)
         except BaseException:
             self.registry.clear()
+            self._pointer_cache.clear()
             self._scene = None
             self._scene_frame_time = None
             if scene.screen() is self:
@@ -625,6 +627,7 @@ class Screen:
         # registry live would let that event reach a scene whose objects have
         # already been detached from this Screen.
         self.registry.clear()
+        self._pointer_cache.clear()
 
         self._clear_grid()
         self.clear()
@@ -822,6 +825,7 @@ class Screen:
         # its objects are being destroyed.
         self._pending_scene = None
         self.registry.clear()
+        self._pointer_cache.clear()
         try:
             self._deactivate_scene()
         finally:
@@ -951,35 +955,57 @@ class Screen:
 
         self.registry['keypress'](self.Key(key.lower()))
 
-    def _dispatch_pointer(self, kind, button, location) -> None:
-        self._mouse = location
-        if kind not in self.registry:
-            return
-
-        handler = self.registry[kind]
+    @staticmethod
+    def _resolve_pointer_mode(kind, handler) -> str:
         signature = inspect.signature(handler)
         positional = [p.name for p in signature.parameters.values()
                       if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
         legacy = positional[:2] == ['button', 'location']
-        pair = (button, location) if legacy else (location, button)
+        sentinel = object()
 
         # Bind before invoking the handler so a TypeError in student code
         # propagates unchanged and the handler is never called twice.
-        for args, kwargs in ((pair, {}), ((location,), {'button': button}),
-                             ((location,), {}), ((), {})):
+        for mode, args, kwargs in (
+            ('legacy' if legacy else 'pair', (sentinel, sentinel), {}),
+            ('kw_button', (sentinel,), {'button': sentinel}),
+            ('location', (sentinel,), {}),
+            ('none', (), {}),
+        ):
             try:
                 signature.bind(*args, **kwargs)
             except TypeError:
                 continue
-            handler(*args, **kwargs)
-            if legacy:
-                print(f"[WARNING] in `{kind}` | Argument Pattern: (button, location) has been deprecated, "
-                      "please use (location, button) instead.")
-            return
+            return mode
 
         raise InvalidArgumentError(
             f'{kind}(): expected {kind}(location, button), {kind}(location), or {kind}().'
         )
+
+    def _dispatch_pointer(self, kind, button, location) -> None:
+        self._mouse = location
+        handler = self.registry.get(kind)
+        if handler is None:
+            return
+
+        cached = self._pointer_cache.get(kind)
+        if cached is not None and cached[0] is handler:
+            mode = cached[1]
+        else:
+            mode = self._resolve_pointer_mode(kind, handler)
+            self._pointer_cache[kind] = (handler, mode)
+
+        if mode == 'pair':
+            handler(location, button)
+        elif mode == 'location':
+            handler(location)
+        elif mode == 'none':
+            handler()
+        elif mode == 'kw_button':
+            handler(location, button=button)
+        else:
+            handler(button, location)
+            print(f"[WARNING] in `{kind}` | Argument Pattern: (button, location) has been deprecated, "
+                  "please use (location, button) instead.")
 
     def _mousedown(self, button, location) -> None:
         self._dispatch_pointer('mousedown', button, location)

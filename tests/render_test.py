@@ -478,6 +478,37 @@ class ScreenRenderingTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(InvalidArgumentError):
                 Screen.Key(bad)
 
+    def test_pointer_dispatch_caches_signature_until_handler_changes(self):
+        import inspect
+
+        received = []
+
+        class UnhashableHandler:
+            __hash__ = None
+
+            def __call__(self, location, button):
+                received.append((location, button))
+
+        handler = UnhashableHandler()
+        self.screen.registry['mousedrag'] = handler
+        with mock.patch('pydraw.screen.inspect.signature', wraps=inspect.signature) as sig:
+            for x in (10, 20, 30):
+                self.screen._mousedrag(1, Location(x, 5))
+            self.assertEqual(sig.call_count, 1)
+
+            # Replacing the handler invalidates the cached dispatch mode.
+            self.screen.registry['mousedrag'] = lambda location: received.append(location)
+            self.screen._mousedrag(1, Location(40, 5))
+            self.screen._mousedrag(1, Location(50, 5))
+            self.assertEqual(sig.call_count, 2)
+
+        self.assertEqual(received, [
+            (Location(10, 5), 1), (Location(20, 5), 1), (Location(30, 5), 1),
+            Location(40, 5), Location(50, 5),
+        ])
+        self.screen.reset()
+        self.assertEqual(self.screen._pointer_cache, {})
+
     def test_screen_add_rejects_non_objects_and_foreign_screen_objects(self):
         with mock.patch('pydraw.screen._default_runtime', return_value=RecordingRuntime()):
             other = Screen(320, 200)
