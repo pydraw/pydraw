@@ -108,6 +108,14 @@ class LocationTest(unittest.TestCase):
                 with self.assertRaises(InvalidArgumentError):
                     Location(value)
 
+    def test_rejects_invalid_positional_arguments_even_with_keywords(self):
+        for value in ('bad', (), None, (1,), (1, 2, 3)):
+            with self.subTest(value=value):
+                with self.assertRaises(InvalidArgumentError):
+                    Location(value, x=5)
+                with self.assertRaises(InvalidArgumentError):
+                    Location(value, y=10)
+
     def test_malformed_moves_leave_coordinates_unchanged(self):
         point = Location(5, 6)
         for method in (point.move, point.moveto):

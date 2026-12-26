@@ -58,9 +58,7 @@ class Location:
 
         location = (0, 0)
 
-        # Basically we don't have an empty tuple at the start.
-        if len(args) > 0 and (type(args[0]) is float or type(args[0]) is int or type(args[0]) is Location or
-                              type(args[0]) is tuple and not len(args[0]) == 0):
+        if len(args) > 0:
             if len(args) == 1 and type(args[0]) is tuple:
                 if len(args[0]) != 2 or not all(type(value) in (int, float) for value in args[0]):
                     raise InvalidArgumentError(
