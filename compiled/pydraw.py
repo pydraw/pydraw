@@ -7801,7 +7801,6 @@ class Line(Object):
                     verify(arg, int)
                     thickness = arg
                 elif count == 2:
-                    verify(arg, (int, tuple))
                     dashes = arg
                 elif count == 3:
                     verify(arg, bool)
@@ -7814,7 +7813,9 @@ class Line(Object):
         self._visible = visible
 
         Color._require_solid(color, 'Line()')
-        verify(thickness, int, dashes, (int, tuple), visible, bool)
+        verify(thickness, int, visible, bool)
+        if dashes is not None:
+            self._validate_dashes(dashes, 'Line()')
 
         if dashes is not None and type(dashes) is not tuple:
             self._dashes = (dashes, dashes)
@@ -8239,12 +8240,23 @@ class Line(Object):
 
         return self._thickness
 
+    @staticmethod
+    def _validate_dashes(pattern, method):
+        # Tk represents each dash and gap as an unsigned, nonzero byte.
+        lengths = pattern if isinstance(pattern, tuple) else (pattern,)
+        if any(type(length) is not int or not 1 <= length <= 255 for length in lengths):
+            raise InvalidArgumentError(
+                f'{method}: dash and gap lengths must be integers from 1 to 255 pixels. '
+                f'Received {pattern!r}.'
+            )
+
     def dashes(self, dashes: Union[int, tuple] = None) -> Union[int, tuple]:
         """
         Get or set the line's dash pattern.
 
         An integer is a symmetric dash-and-gap length; an ``(on, off)`` tuple
-        supplies the dash and gap lengths in pixels. When no pattern has been configured, the
+        supplies the dash and gap lengths in pixels. Each length must be an
+        integer from 1 through 255. When no pattern has been configured, the
         getter returns ``None`` and the line is solid. The backend may choose
         the closest supported pattern.
 
@@ -8257,12 +8269,7 @@ class Line(Object):
         """
 
         if dashes is not None:
-            verify(dashes, (int, tuple))
-
-            if type(dashes) == tuple:
-                for dash in dashes:
-                    verify(dash, int)
-
+            self._validate_dashes(dashes, 'Line.dashes()')
             self._dashes = dashes
             self._invalidate_render()
 

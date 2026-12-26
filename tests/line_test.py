@@ -119,6 +119,19 @@ class LineTest(unittest.TestCase):
 
         self.assertRaises(InvalidArgumentError, line.dashes, 'dash')
 
+    def test_invalid_dash_lengths_fail_at_the_call_site(self):
+        line = Line(self.screen, 0, 0, 20, 20, dashes=(1, 255))
+        before = self.screen.objects()
+        for pattern in (0, -1, 256, (0, 2), (3, 256), (2, 1.5), (True, 1), (2, None)):
+            with self.subTest(pattern=pattern):
+                with self.assertRaisesRegex(InvalidArgumentError, '1 to 255'):
+                    Line(self.screen, 0, 0, 20, 20, dashes=pattern)
+                self.assertEqual(self.screen.objects(), before)
+                with self.assertRaisesRegex(InvalidArgumentError, 'Line.dashes'):
+                    line.dashes(pattern)
+                self.assertEqual(line.dashes(), (1, 255))
+        self.screen.update()
+
     def test_visible(self):
         line = Line(self.screen, 0, 0, 10, 10)
         self.assertEqual(line.visible(), True)
