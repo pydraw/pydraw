@@ -17,7 +17,7 @@ teach, and useful beyond the first lesson.
 - Regular shapes and custom polygons
 - Precise `.overlaps()` and `.contains()` methods for Renderables
 - Dedicated `Location` (Vector2D) and `Color` classes
-- Support for tuples and Locations throughout the API, including constructors
+- API accepts tuples and `Location` instances throughout
 - Designed to be learned, taught, and extended
 
 ## Getting Started
@@ -92,7 +92,7 @@ def keydown(key):
 def keyup(key):
     print('For when you really just gotta stop moving, keyup is here to save you.')
 
-# All of the above methods must be defined above this statement (because Python):
+# All of the above methods must be defined above this statement:
 screen.listen()
 
 
@@ -238,10 +238,6 @@ is also shipped with the package, so supporting IDEs can show completion and met
 ---
 
 ## Extending pyDraw
-
-The normal drawing API lives at the package root. If you are building a new platform backend,
-the lower-level contracts are kept in `pydraw.runtime`, `pydraw.render`, and `pydraw.events`.
-This keeps the beginner-facing API small without closing off the internals meant for extension.
 
 Custom drawing objects can build on `Object`, `Renderable`, `CustomRenderable`, or
 `CustomPolygon`, depending on how much of pyDraw's geometry behavior they need.

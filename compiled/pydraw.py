@@ -807,12 +807,28 @@ def source(func):
     return s
 
 
+class _BoundMethodDispatcher(object):
+    """Per-instance bound view of a MethodDispatcher without mutating descriptor state."""
+    __slots__ = ('_dispatcher', 'obj', 'cls')
+
+    def __init__(self, dispatcher, obj, cls):
+        self._dispatcher = dispatcher
+        self.obj = obj
+        self.cls = cls
+
+    def __call__(self, *args, **kwargs):
+        return self._dispatcher(self.obj, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._dispatcher, name)
+
+
 class MethodDispatcher(Dispatcher):
     """ Dispatch methods based on type signature
     See Also:
         Dispatcher
     """
-    __slots__ = ('obj', 'cls')
+    __slots__ = ()
 
     @classmethod
     def get_func_params(cls, func):
@@ -821,17 +837,21 @@ class MethodDispatcher(Dispatcher):
             return itl.islice(sig.parameters.values(), 1, None)
 
     def __get__(self, instance, owner):
-        self.obj = instance
-        self.cls = owner
-        return self
+        if instance is None:
+            return self
+        return _BoundMethodDispatcher(self, instance, owner)
 
-    def __call__(self, *args, **kwargs):
-        types = tuple([type(arg) for arg in args])
-        func = self.dispatch(*types)
-        if not func:
-            raise NotImplementedError('Could not find signature for %s: <%s>' %
-                                      (self.name, str_signature(types)))
-        return func(self.obj, *args, **kwargs)
+    def __call__(self, instance, *args, **kwargs):
+        types = tuple(type(arg) for arg in args)
+        try:
+            func = self._cache[types]
+        except KeyError:
+            func = self.dispatch(*types)
+            if not func:
+                raise NotImplementedError('Could not find signature for %s: <%s>' %
+                                          (self.name, str_signature(types)))
+            self._cache[types] = func
+        return func(instance, *args, **kwargs)
 
 
 def str_signature(sig):
@@ -933,38 +953,44 @@ def ismethod(func):
             spec = inspect.getfullargspec(func)
         return spec and spec.args and spec.args[0] == 'self'
 
-class InvalidArgumentError(ValueError):
-    pass
+class PydrawError(Exception):
+    """Base exception for errors raised by the public pyDraw API."""
 
 
-class UnsupportedError(NameError):
-    pass
+class InvalidArgumentError(PydrawError, ValueError):
+    """An argument has an invalid type, value or format."""
 
 
-class PydrawError(NameError):
-    pass
+class UnsupportedError(PydrawError):
+    """The object or backend does not support the requested operation."""
 
 # from pydraw.errors import *
 
 
 def verify_type(obj, required_type):
     """
-    Verifies an objects type is the passed type
+    Verify that an object's exact type matches ``required_type``.
+
+    ``None`` is rejected unless ``None`` (or ``type(None)``) is explicitly
+    included in ``required_type``, e.g. ``(int, None)``.
 
     :param obj: the object to check
-    :param required_type: the expected type
-    :return: True if required type is present or obj is None, else False
+    :param required_type: the expected type or tuple of allowed types
+    :return: True if the object matches ``required_type``, else False
     """
 
     if type(required_type) is tuple and len(required_type) > 0:
-        if obj is None:
-            return True
-
         for allowed_type in required_type:
-            if type(obj) is allowed_type:
+            if allowed_type is None:
+                if obj is None:
+                    return True
+            elif type(obj) is allowed_type:
                 return True
+        return False
 
-    return type(obj) is required_type or obj is None
+    if required_type is None:
+        return obj is None
+    return type(obj) is required_type
 
 
 def verify(*args):
@@ -1134,68 +1160,69 @@ class Color:
     def __init__(self, __r: int, __g: int, __b: int) -> None: ...
 
     def __init__(self, *args):
-        if len(args) == 0 or len(args) == 2 or len(args) > 3:
-            raise NameError('Invalid arguments passed to color!')
+        if len(args) not in (1, 3):
+            raise InvalidArgumentError(
+                'Color(): supply a color name, hex string, RGB tuple or three RGB channels.'
+            )
 
         self._name = None
         self._hex_value = None
 
-        # we should expect three arguments for RGB
-        if len(args) >= 3:
-            for arg in args:
-                if type(arg) is not int:
-                    raise NameError('Expected integer arguments, but found \'' + str(arg) + '\' instead.')
-
-            self._r = args[0]
-            self._g = args[1]
-            self._b = args[2]
-
-            self._mode = 0
-        elif len(args) == 1:
-            if type(args[0]) is tuple:
-                if len(args[0]) != 3:
+        if len(args) == 3 or type(args[0]) is tuple:
+            rgb = args if len(args) == 3 else args[0]
+            if len(rgb) != 3:
+                raise InvalidArgumentError(
+                    'Color(): RGB tuples must contain exactly three values (R, G, B).'
+                )
+            for channel in rgb:
+                if type(channel) is not int:
                     raise InvalidArgumentError(
-                        'Color(): RGB tuples must contain exactly three values (R, G, B).'
+                        f'Color(): expected an integer RGB channel, received {channel!r}.'
                     )
+                if not 0 <= channel <= 255:
+                    raise InvalidArgumentError(
+                        f'Color(): RGB values must be between 0 and 255. Received {rgb}.'
+                    )
+            self._r, self._g, self._b = rgb
+            self._mode = 0
+            return
 
-                for arg in args[0]:
-                    if type(arg) is not int:
-                        raise NameError('Expected integer arguments, but found \'' + str(arg) + '\' instead.')
+        value = args[0]
+        if type(value) is not str:
+            raise InvalidArgumentError(f'Color(): expected a string or RGB tuple, received {value!r}.')
 
-                self._r = args[0][0]
-                self._g = args[0][1]
-                self._b = args[0][2]
+        if value.startswith('#'):
+            digits = value[1:]
+            if len(digits) not in (3, 6) or any(c not in '0123456789abcdefABCDEF' for c in digits):
+                raise InvalidArgumentError(
+                    f"Color(): expected three or six hexadecimal digits after '#', received {value!r}."
+                )
+            if len(digits) == 3:
+                digits = ''.join(c * 2 for c in digits)
+            self._r, self._g, self._b = (int(digits[i:i + 2], 16) for i in (0, 2, 4))
+            self._hex_value = value
+            self._mode = 2
+            return
 
-                self._mode = 0
-                return  # done: don't fall through into name/hex string parsing
-            elif type(args[0]) is not str:
-                raise NameError('Expected string but instead found: ' + str(args[0]))
+        self._name = value
+        self._mode = 1
+        if value == '':
+            self._r, self._g, self._b = -1, -1, -1
+        else:
+            rgb = _COLOR_TABLE.get(value.strip().lower().replace(' ', ''))
+            if rgb is None:
+                raise InvalidArgumentError(f"Color(): unknown color name '{value}'.")
+            self._r, self._g, self._b = rgb
 
-            string = str(args[0])
-            if string.startswith('#'):
-                self._hex_value = string
-                self._mode = 2
-
-                rgb = self._rgb(self)
-                self._r = int(rgb[0])
-                self._g = int(rgb[1])
-                self._b = int(rgb[2])
-            else:
-                self._name = string
-                self._mode = 1
-
-                if self._name == '':
-                    self._r, self._g, self._b = -1, -1, -1
-                else:
-                    # Resolve named colors from a baked-in table
-                    rgb = _COLOR_TABLE.get(self._name.strip().lower().replace(' ', ''))
-                    if rgb is not None:
-                        self._r, self._g, self._b = rgb
-                    else:
-                        rgb = self._rgb(self)
-                        self._r = int(rgb[0] / 256)
-                        self._g = int(rgb[1] / 256)
-                        self._b = int(rgb[2] / 256)
+    @staticmethod
+    def _require_solid(color, method):
+        """Reject absent colors before they reach an RGB-only render property."""
+        if type(color) is not Color:
+            raise InvalidArgumentError(f'{method}: expected a Color, received {color!r}.')
+        if color == Color.NONE:
+            raise InvalidArgumentError(
+                f'{method}: choose a color such as Color("blue"). Color.NONE is unsupported here.'
+            )
 
     def __value__(self) -> Union[Tuple[int, int, int], str]:
         """
@@ -1269,17 +1296,7 @@ class Color:
         return Color(self.__value__())
 
     def __str__(self):
-        # The braces below hold three values, not one -- so this is a tuple, and a
-        # tuple prints its own brackets. Interpolate the numbers separately or the
-        # parentheses come out doubled: '((255, 0, 0))'.
-        if self._mode == 0:
-            string = f'({self._r}, {self._g}, {self._b})'
-        elif self._mode == 1:
-            string = self._name
-        else:
-            string = self._hex_value
-
-        return string
+        return str(self.__value__())
 
     def __eq__(self, other):
         if type(other) is not Color:
@@ -1289,35 +1306,6 @@ class Color:
 
     def __hash__(self):
         return hash(self.rgb())
-
-    @staticmethod
-    def _rgb(color) -> tuple:
-        """
-        Convert a color to an rgb tuple.
-
-        :param color: the color to convert
-        :return: a tuple representing RGB
-        """
-
-        if color.name() is not None:
-            raise PydrawError(f"Color(): unknown color name '{color.name()}'.")
-        elif color.hex() is not None:
-            hexval = color.hex().replace('#', '')
-
-            if len(hexval) != 6:
-                if len(hexval) == 3:
-                    hexval = ''.join([char * 2 for char in hexval])  # Optimized string manipulation.
-                else:
-                    raise InvalidArgumentError(
-                        "Color(): hex values must contain three or six characters "
-                        "(for example, '#FFF' or '#FFFFFF')."
-                    )
-
-            rgb = tuple(int(hexval[i:i + 2], 16) for i in (0, 2, 4))
-        else:
-            rgb = (color.red(), color.green(), color.blue())
-
-        return rgb
 
     @staticmethod
     def all():
@@ -2113,9 +2101,7 @@ class Location:
 
         location = (0, 0)
 
-        # Basically we don't have an empty tuple at the start.
-        if len(args) > 0 and (type(args[0]) is float or type(args[0]) is int or type(args[0]) is Location or
-                              type(args[0]) is tuple and not len(args[0]) == 0):
+        if len(args) > 0:
             if len(args) == 1 and type(args[0]) is tuple:
                 if len(args[0]) != 2 or not all(type(value) in (int, float) for value in args[0]):
                     raise InvalidArgumentError(
@@ -2312,6 +2298,8 @@ class Location:
     def x(self, new_x: float = None) -> float:
         """Get or set the horizontal coordinate."""
         if new_x is not None:
+            if type(new_x) not in (int, float):
+                raise InvalidArgumentError(f'Location.x(): expected a number, received {new_x!r}.')
             if self._before_change is not None:
                 self._before_change()
             self._x = new_x
@@ -2321,6 +2309,8 @@ class Location:
     def y(self, new_y: float = None) -> float:
         """Get or set the vertical coordinate."""
         if new_y is not None:
+            if type(new_y) not in (int, float):
+                raise InvalidArgumentError(f'Location.y(): expected a number, received {new_y!r}.')
             if self._before_change is not None:
                 self._before_change()
             self._y = new_y
@@ -2328,14 +2318,19 @@ class Location:
         return self._y
 
     def distance(self, location) -> float:
-        """
-        Returns the distance between this location and another
+        """Return the straight-line distance to a point.
 
-        :param location: the Location to get the distance to
-        :return: a float
+        :param location: a numeric ``(x, y)`` tuple or an object with
+            ``x()`` and ``y()`` methods, such as a Location
         """
-
-        return math.sqrt((location.x() - self.x()) ** 2 + (location.y() - self.y()) ** 2)
+        if isinstance(location, tuple) and len(location) == 2 and all(
+                type(value) in (int, float) for value in location):
+            x, y = location
+        elif callable(getattr(location, 'x', None)) and callable(getattr(location, 'y', None)):
+            x, y = location.x(), location.y()
+        else:
+            raise InvalidArgumentError('Location.distance(): expected a Location or a numeric (x, y) tuple.')
+        return math.sqrt((x - self.x()) ** 2 + (y - self.y()) ** 2)
 
     def clone(self):
         """
@@ -2504,6 +2499,7 @@ class RenderQueue:
     def __init__(self):
         self._next_id = 1
         self._sources = {}
+        self._stack = OrderedDict()
         self._dirty = OrderedDict()
         self._removals = OrderedDict()
         self._fronts = OrderedDict()
@@ -2541,15 +2537,69 @@ class RenderQueue:
         if render_id in self._sources:
             self._backs.pop(render_id, None)
             self._fronts[render_id] = None
+            self._fronts.move_to_end(render_id)
 
     def back(self, render_id: int) -> None:
         if render_id in self._sources:
             self._fronts.pop(render_id, None)
             self._backs[render_id] = None
+            self._backs.move_to_end(render_id)
+
+    def _apply_stacking(self, stack):
+        # Match the order of operations in present(), including the creation
+        # order of new items and remove/add pairs cancelled within this frame.
+        for key in self._removals:
+            stack.pop(key, None)
+        if len(stack) < len(self._sources):
+            for key in self._dirty:
+                stack.setdefault(key, None)
+        for key in self._backs:
+            stack.move_to_end(key, last=False)
+        for key in self._fronts:
+            stack.move_to_end(key)
+
+    def _preview_stack(self):
+        # Preview pending changes without committing them before take().
+        stack = self._stack
+        if self._fronts or self._backs or self._removals or len(stack) != len(self._sources):
+            stack = stack.copy()
+            self._apply_stacking(stack)
+        return stack
+
+    def front_group(self, render_ids) -> None:
+        """Raise the bottommost member first so each member keeps its relative position."""
+        members = set(render_ids)
+        for render_id in self._preview_stack():
+            if render_id in members:
+                self.front(render_id)
+
+    def back_group(self, render_ids) -> None:
+        """Lower the topmost member first so each member keeps its relative position."""
+        members = set(render_ids)
+        for render_id in reversed(self._preview_stack()):
+            if render_id in members:
+                self.back(render_id)
 
     def translate_group(self, owner, render_ids, dx: float, dy: float) -> None:
         """Queue a relative move for already presented render nodes."""
         self._translations.append((owner, tuple(render_ids), dx, dy))
+
+    def retry(self, batch: RenderBatch) -> None:
+        """Rebuild a partially presented frame from current object state."""
+        for render_id in batch.removals:
+            if render_id not in self._sources:
+                self.remove(render_id)
+        for node in batch.upserts:
+            self.invalidate(node.id)
+        # A move might already have succeeded. Redraw at the absolute position
+        # so retrying the frame cannot move the same objects twice.
+        for _, ids, _, _ in batch.translations:
+            for render_id in ids:
+                self.invalidate(render_id)
+        for render_id in batch.backs:
+            self.back(render_id)
+        for render_id in batch.fronts:
+            self.front(render_id)
 
     def take(self) -> RenderBatch:
         upserts = []
@@ -2576,6 +2626,7 @@ class RenderQueue:
             tuple(self._backs),
             tuple(translations),
         )
+        self._apply_stacking(self._stack)
         self._dirty.clear()
         self._removals.clear()
         self._fronts.clear()
@@ -2622,6 +2673,10 @@ class ScreenBackend(metaclass=ABCMeta):
     lifecycle boundary is intentionally independent of any one platform.
     """
 
+    # A close may arrive inside a frame or a nested dialog event loop.
+    # Backends that never close asynchronously need no extra implementation.
+    closed = False
+
     @abstractmethod
     def poll_events(self) -> Iterable:
         """Return pending normalized ``InputEvent`` values without blocking."""
@@ -2656,13 +2711,13 @@ class ScreenBackend(metaclass=ABCMeta):
         raise NotImplementedError
 
     @abstractmethod
-    def set_background_image(self, source: str) -> None:
-        """Apply a platform background image."""
+    def set_background_image(self, source: Optional[str]) -> None:
+        """Apply a background image, or remove the current image when passed None."""
         raise NotImplementedError
 
     @abstractmethod
     def canvas_size(self):
-        """Return the drawable width and height."""
+        """Return the drawable width and height, using the last known size after closure."""
         raise NotImplementedError
 
     @abstractmethod
@@ -2741,7 +2796,7 @@ class RuntimeAlreadyConfiguredError(RuntimeError):
 
 
 class BackendTerminated(RuntimeError):
-    """Raised when a backend can no longer process frames or events."""
+    """Signal confirmed window closure. Live rendering failures must propagate separately."""
 
 
 _runtime = None
@@ -2819,16 +2874,20 @@ __all__ = [
 """Built-in Tk backend."""
 
 import math
+import os
 import time
 from itertools import count
 from weakref import ref
 
+# from pydraw.errors import InvalidArgumentError, PydrawError, UnsupportedError
 # from pydraw.runtime import BackendTerminated, Runtime, ScreenBackend
 # from pydraw.events import InputEvent
 # from pydraw.render import EllipseNode, ImageNode, PolygonNode, PolylineNode, TextNode
 
 
 class TkBackend(ScreenBackend):
+
+    _NATIVE_FORMATS = ('.png', '.gif', '.ppm', '.pgm')
 
     def supports_group_translation(self):
         return True
@@ -2859,6 +2918,7 @@ class TkBackend(ScreenBackend):
         self.events = []
         self.running = False
         self.closed = False
+        self._scheduled_frame = None
         self._canvas_size = (config.width, config.height)
         self.background_ref = None
         self.background_item = None
@@ -2867,15 +2927,47 @@ class TkBackend(ScreenBackend):
         self.root.title(config.title)
         self.root.update_idletasks()
         self.root.protocol('WM_DELETE_WINDOW', self._window_closed)
+        self.root.bind('<Destroy>', self._destroyed, add='+')
         self.canvas.bind('<Configure>', self._configure, add='+')
 
     def _window_closed(self):
+        self.close()
+
+    def _destroyed(self, event):
+        # A child widget can be destroyed while the window is still usable.
+        if event.widget is self.root and not self.closed:
+            self._mark_closed()
+
+    def _mark_closed(self):
         self.closed = True
-        self.root.destroy()
+        self.events.clear()
+        self._cancel_frame()
+        if self.running:
+            self.root.quit()
+
+    def _cancel_frame(self):
+        if self._scheduled_frame is not None:
+            handle, self._scheduled_frame = self._scheduled_frame, None
+            try:
+                self.root.after_cancel(handle)
+            except self.tk.TclError:
+                if not self.closed:
+                    self._tk_failure('cancel a scheduled frame')
+
+    def _tk_failure(self, action):
+        # A TclError alone says nothing about window lifetime. Keep Tk's
+        # exception available via __context__ without printing a second traceback.
+        if self.closed:
+            raise BackendTerminated() from None
+        raise PydrawError(f'pyDraw could not {action}.') from None
 
     def _configure(self, event):
-        self._canvas_size = None
-        self.canvas_size()
+        if self.closed:
+            return
+        if event.width > 1 and event.height > 1:
+            self._canvas_size = (event.width, event.height)
+            self.width = event.width
+            self.height = event.height
 
     def poll_events(self):
         if self.closed:
@@ -2883,37 +2975,42 @@ class TkBackend(ScreenBackend):
         try:
             if not self.running:
                 self.canvas.update()
-        except self.tk.TclError as error:
-            raise BackendTerminated() from error
+        except self.tk.TclError:
+            self._tk_failure('process window events')
+        if self.closed:
+            raise BackendTerminated()
         events = tuple(self.events)
         self.events.clear()
         return events
 
     def listen(self):
         self.events.clear()
-        self.canvas.focus_force()
-        self.canvas.bind('<Key>', self._queue_keydown)
-        self.canvas.bind('<KeyRelease>', self._queue_keyup)
-        self.canvas.bind('<Motion>', self._queue_mousemove)
-        for button in (1, 2, 3):
-            self.canvas.bind(
-                '<Button-{}>'.format(button),
-                lambda event, button=button: self._queue_pointer(
-                    'mousedown', event, button
-                ),
-            )
-            self.canvas.bind(
-                '<Button{}-ButtonRelease>'.format(button),
-                lambda event, button=button: self._queue_pointer(
-                    'mouseup', event, button
-                ),
-            )
-            self.canvas.bind(
-                '<B{}-Motion>'.format(button),
-                lambda event, button=button: self._queue_pointer(
-                    'mousedrag', event, button
-                ),
-            )
+        try:
+            self.canvas.focus_force()
+            self.canvas.bind('<Key>', self._queue_keydown)
+            self.canvas.bind('<KeyRelease>', self._queue_keyup)
+            self.canvas.bind('<Motion>', self._queue_mousemove)
+            for button in (1, 2, 3):
+                self.canvas.bind(
+                    '<Button-{}>'.format(button),
+                    lambda event, button=button: self._queue_pointer(
+                        'mousedown', event, button
+                    ),
+                )
+                self.canvas.bind(
+                    '<Button{}-ButtonRelease>'.format(button),
+                    lambda event, button=button: self._queue_pointer(
+                        'mouseup', event, button
+                    ),
+                )
+                self.canvas.bind(
+                    '<B{}-Motion>'.format(button),
+                    lambda event, button=button: self._queue_pointer(
+                        'mousedrag', event, button
+                    ),
+                )
+        except self.tk.TclError:
+            self._tk_failure('bind input events')
 
     def _position(self, event):
         return (
@@ -2944,8 +3041,8 @@ class TkBackend(ScreenBackend):
             raise BackendTerminated()
         try:
             return self._present(frame)
-        except self.tk.TclError as error:
-            raise BackendTerminated() from error
+        except self.tk.TclError:
+            self._tk_failure('draw this frame')
 
     def _present(self, frame):
         # A group can be collected on any thread. Only touch Tk here, even
@@ -2958,9 +3055,10 @@ class TkBackend(ScreenBackend):
             return None
 
         for render_id in frame.removals:
-            item = self.items.pop(render_id, None)
+            item = self.items.get(render_id)
             if item is not None:
                 self.canvas.delete(item)
+                del self.items[render_id]
             self.image_refs.pop(render_id, None)
             self.image_keys.pop(render_id, None)
 
@@ -2982,7 +3080,10 @@ class TkBackend(ScreenBackend):
         for render_id in frame.backs:
             item = self.items.get(render_id)
             if item is not None:
-                self.canvas.tag_lower(item)
+                if self.background_item is None:
+                    self.canvas.tag_lower(item)
+                else:
+                    self.canvas.tag_raise(item, self.background_item)
         for render_id in frame.fronts:
             item = self.items.get(render_id)
             if item is not None:
@@ -3126,50 +3227,111 @@ class TkBackend(ScreenBackend):
             self.canvas.coords(item, *coordinates)
             self.canvas.itemconfigure(item, **options)
 
-    def _build_image(self, node):
-        import os
+    @staticmethod
+    def _require_image_file(source, caller):
+        if not os.path.isfile(source):
+            raise InvalidArgumentError(
+                f"{caller}: no file found at '{source}'. Check the file path."
+            )
 
+    @staticmethod
+    def _open_pil_image(PILImage, source, caller, read):
+        try:
+            with PILImage.open(source) as original:
+                return read(original)
+        except PydrawError:
+            raise
+        except PILImage.DecompressionBombError:
+            raise UnsupportedError(
+                f"{caller}: '{source}' exceeds Pillow's image size limit. Use a smaller image."
+            ) from None
+        except PermissionError:
+            raise InvalidArgumentError(
+                f"{caller}: permission denied reading '{source}'."
+            ) from None
+        except (OSError, ValueError, SyntaxError, EOFError):
+            raise InvalidArgumentError(
+                f"{caller}: cannot read '{source}'. The image may be damaged or in an unsupported format."
+            ) from None
+
+    def _load_photo(self, source, extension, caller):
+        """Load an unmodified image without retaining it in the sprite cache."""
+        try:
+            # Tk also recognizes native files with no extension.
+            if not extension or extension in self._NATIVE_FORMATS:
+                return self.tk.PhotoImage(master=self.root, file=source)
+
+            from PIL import Image as PILImage, ImageTk
+            image = self._open_pil_image(
+                PILImage, source, caller, lambda original: original.convert('RGBA')
+            )
+            return ImageTk.PhotoImage(image=image, master=self.root)
+        except PydrawError:
+            raise
+        except ImportError:
+            raise UnsupportedError(
+                f"{caller}: '{source}' requires Pillow. Install it with 'pip install pillow'."
+            ) from None
+        except PermissionError:
+            raise InvalidArgumentError(
+                f"{caller}: permission denied reading '{source}'."
+            ) from None
+        except (self.tk.TclError, OSError, ValueError, SyntaxError, EOFError):
+            raise InvalidArgumentError(
+                f"{caller}: cannot read '{source}'. The image may be damaged or in an unsupported format."
+            ) from None
+
+    def _build_image(self, node):
+        # A drag can pass through zero. Keep the canvas item and its layer,
+        # but detach the bitmap until the image has area again.
+        if not node.width or not node.height:
+            return ''
+
+        # Pillow needs positive pixel counts. Keep signed placement in
+        # _present_image and combine each reflection with the explicit flip.
+        target_size = (max(1, int(abs(node.width))), max(1, int(abs(node.height))))
+        flip_x = node.flip_x != (node.height < 0)
+        flip_y = node.flip_y != (node.width < 0)
         extension = os.path.splitext(node.source)[1].lower()
         intrinsic = self.measure_image(node.source)
-        native = extension in ('.png', '.gif', '.ppm')
         transformed = (
-            (int(node.width), int(node.height)) != intrinsic
+            target_size != intrinsic
             or node.rotation % 360 != 0
             or node.tint is not None
             or node.border is not None
-            or node.flip_x
-            or node.flip_y
+            or flip_x
+            or flip_y
             or node.frame >= 0
         )
-        if native and not transformed:
-            return self.source_images[node.source]
+        if not transformed:
+            if extension in self._NATIVE_FORMATS:
+                return self.source_images[node.source]
+            return self._load_photo(node.source, extension, 'Image()')
 
         try:
             from PIL import Image as PILImage, ImageOps, ImageTk
         except ImportError:
-            # from pydraw.errors import UnsupportedError
-
             raise UnsupportedError(
                 'Image rendering modifications require Pillow on the Tk backend.'
             )
 
-        with PILImage.open(node.source) as original:
+        def decode(original):
             if node.frame >= 0:
                 try:
                     original.seek(node.frame)
                 except EOFError:
-                    # from pydraw.errors import PydrawError
-
                     raise PydrawError(
                         "Image: no frame {} exists for '{}'".format(
                             node.frame, node.source,
                         )
                     )
-            image = original.convert('RGBA')
+            return original.convert('RGBA')
 
-        if node.flip_x:
+        image = self._open_pil_image(PILImage, node.source, 'Image()', decode)
+
+        if flip_x:
             image = ImageOps.flip(image)
-        if node.flip_y:
+        if flip_y:
             image = ImageOps.mirror(image)
         if node.tint is not None:
             alpha = image.getchannel('A')
@@ -3188,7 +3350,6 @@ class TkBackend(ScreenBackend):
         if node.border is not None:
             image = ImageOps.expand(image, border=10, fill=node.border)
 
-        target_size = (int(node.width), int(node.height))
         if image.size != target_size:
             image = image.resize(
                 target_size,
@@ -3204,27 +3365,47 @@ class TkBackend(ScreenBackend):
         return ImageTk.PhotoImage(image=image, master=self.root)
 
     def set_title(self, title):
-        self.root.title(title)
+        try:
+            self.root.title(title)
+        except self.tk.TclError:
+            self._tk_failure('set the window title')
 
     def set_background(self, color):
-        self.canvas.configure(background=self._color(color))
+        try:
+            self.canvas.configure(background=self._color(color))
+        except self.tk.TclError:
+            self._tk_failure('set the background color')
 
     def set_background_image(self, source):
-        self.background_ref = self.tk.PhotoImage(master=self.root, file=source)
+        if source is None:
+            if self.background_item is not None:
+                try:
+                    self.canvas.delete(self.background_item)
+                except self.tk.TclError:
+                    self._tk_failure('clear the background picture')
+                self.background_item = None
+                self.background_ref = None
+            return
+        # Decode the replacement before touching the current canvas item.
+        # Reload even the same path, as the file might have changed on disk.
+        self._require_image_file(source, 'Screen.picture()')
+        extension = os.path.splitext(source)[1].lower()
+        photo = self._load_photo(source, extension, 'Screen.picture()')
         width, height = self.canvas_size()
-        if self.background_item is None:
-            self.background_item = self.canvas.create_image(
-                width / 2,
-                height / 2,
-                image=self.background_ref,
-            )
-        else:
-            self.canvas.coords(self.background_item, width / 2, height / 2)
-            self.canvas.itemconfigure(
-                self.background_item,
-                image=self.background_ref,
-            )
-        self.canvas.tag_lower(self.background_item)
+        try:
+            if self.background_item is None:
+                self.background_item = self.canvas.create_image(
+                    width / 2,
+                    height / 2,
+                    image=photo,
+                )
+            else:
+                self.canvas.itemconfigure(self.background_item, image=photo)
+                self.canvas.coords(self.background_item, width / 2, height / 2)
+            self.background_ref = photo
+            self.canvas.tag_lower(self.background_item)
+        except self.tk.TclError:
+            self._tk_failure('set the background picture')
 
     @staticmethod
     def _color(color):
@@ -3235,11 +3416,14 @@ class TkBackend(ScreenBackend):
     def canvas_size(self):
         if self._canvas_size is not None:
             return self._canvas_size
+        if self.closed:
+            # A resize may have invalidated the cache before Tk closed.
+            return self.width, self.height
         try:
             width = self.canvas.winfo_width()
             height = self.canvas.winfo_height()
         except self.tk.TclError:
-            return -1, -1
+            self._tk_failure('measure the canvas')
         if width > 1 and height > 1:
             self._canvas_size = (width, height)
             self.width = width
@@ -3250,54 +3434,75 @@ class TkBackend(ScreenBackend):
         try:
             return self.root.winfo_width(), self.root.winfo_height()
         except self.tk.TclError:
-            return -1, -1
+            self._tk_failure('measure the window')
 
     def resize(self, width, height):
-        self.canvas.configure(width=width, height=height)
-        self.root.geometry('{}x{}'.format(width, height))
-        self._canvas_size = None
-        self.root.update_idletasks()
+        try:
+            self.canvas.configure(width=width, height=height)
+            self.root.geometry('{}x{}'.format(width, height))
+            self._canvas_size = None
+            self.root.update_idletasks()
+        except self.tk.TclError:
+            self._tk_failure('resize the window')
+        if self.closed:
+            raise BackendTerminated()
 
     def set_fullscreen(self, fullscreen):
-        self.root.attributes('-fullscreen', fullscreen)
-        return bool(self.root.tk.getboolean(
-            self.root.attributes('-fullscreen')
-        ))
+        try:
+            self.root.attributes('-fullscreen', fullscreen)
+            return bool(self.root.tk.getboolean(
+                self.root.attributes('-fullscreen')
+            ))
+        except self.tk.TclError:
+            self._tk_failure('change fullscreen mode')
 
     def alert(self, text, title, accept_text, cancel_text):
         from tkinter.simpledialog import SimpleDialog
 
-        dialog = SimpleDialog(
-            self.root,
-            text=text,
-            buttons=[accept_text, cancel_text],
-            default=0,
-            cancel=1,
-            title=title,
-        )
-        return dialog.go() == 0
+        try:
+            dialog = SimpleDialog(
+                self.root,
+                text=text,
+                buttons=[accept_text, cancel_text],
+                default=0,
+                cancel=1,
+                title=title,
+            )
+            return dialog.go() == 0
+        except self.tk.TclError:
+            self._tk_failure('display the alert')
 
     def prompt(self, text, title):
         from tkinter.simpledialog import askstring
 
-        return askstring(title, text, parent=self.root)
+        try:
+            return askstring(title, text, parent=self.root)
+        except self.tk.TclError:
+            self._tk_failure('display the prompt')
 
     def grab(self, filename):
         try:
             from PIL import ImageGrab
+        except ImportError:
+            raise UnsupportedError(
+                "Screen#grab(): Pillow is required. Install it with 'pip install pillow'."
+            ) from None
 
+        try:
             width, height = self.canvas_size()
             x1 = self.canvas.winfo_rootx()
             y1 = self.canvas.winfo_rooty()
-            x2 = x1 + width
-            y2 = y1 + height
+        except self.tk.TclError:
+            self._tk_failure('capture the screen')
+
+        x2 = x1 + width
+        y2 = y1 + height
+        try:
             ImageGrab.grab().crop((x1, y1, x2, y2)).save(filename)
             return filename
-        except Exception as error:
-            # from pydraw.errors import UnsupportedError
-
-            raise UnsupportedError(
-                "Screen#grab(): Pillow is required. Install it with 'pip install pillow'."
+        except OSError as error:
+            raise PydrawError(
+                f"Screen#grab(): could not save screenshot to '{filename}'."
             ) from error
 
     def measure_text(self, text, font, size, bold, italic):
@@ -3309,62 +3514,49 @@ class TkBackend(ScreenBackend):
         if italic:
             decorations.append('italic')
         font_data = (font, -size, ' '.join(decorations))
-        measured_font = self.fonts.get(font_data)
-        if measured_font is None:
-            measured_font = tkfont.Font(root=self.root, font=font_data)
-            self.fonts[font_data] = measured_font
+        try:
+            measured_font = self.fonts.get(font_data)
+            if measured_font is None:
+                measured_font = tkfont.Font(root=self.root, font=font_data)
+                self.fonts[font_data] = measured_font
 
-        width = max((measured_font.measure(line) for line in text.split('\n')),
-                    default=0)
-        return width, measured_font.metrics('linespace')
+            width = max((measured_font.measure(line) for line in text.split('\n')),
+                        default=0)
+            return width, measured_font.metrics('linespace')
+        except self.tk.TclError:
+            self._tk_failure('measure text')
 
     def measure_image(self, source):
-        import os
-
         extension = os.path.splitext(source)[1].lower()
         if not extension:
-            # from pydraw.errors import PydrawError
-
             raise PydrawError('Image(): path must include a file extension.')
-        if not os.path.isfile(source):
-            # from pydraw.errors import InvalidArgumentError
-
-            raise InvalidArgumentError(
-                "Image(): path does not reference an existing file: '{}'.".format(
-                    source
-                )
-            )
-        if extension in ('.png', '.gif', '.ppm'):
+        self._require_image_file(source, 'Image()')
+        if extension in self._NATIVE_FORMATS:
             image = self.source_images.get(source)
             if image is None:
-                image = self.tk.PhotoImage(master=self.root, file=source)
+                image = self._load_photo(source, extension, 'Image()')
                 self.source_images[source] = image
             return image.width(), image.height()
 
         try:
             from PIL import Image as PILImage
         except ImportError:
-            # from pydraw.errors import UnsupportedError
-
             raise UnsupportedError(
-                'Pillow is required for formats other than PNG, GIF, and PPM.'
+                'Pillow is required for formats other than PNG, GIF, PPM, and PGM.'
             )
-        with PILImage.open(source) as image:
-            return image.size
+        return self._open_pil_image(PILImage, source, 'Image()', lambda image: image.size)
 
     def image_frames(self, source):
+        self._require_image_file(source, 'Image.load()')
         try:
             from PIL import Image as PILImage
         except ImportError:
-            # from pydraw.errors import UnsupportedError
-
             raise UnsupportedError('Animated image control requires Pillow.')
 
-        with PILImage.open(source) as image:
-            frames = getattr(image, 'n_frames', 1)
+        frames = self._open_pil_image(
+            PILImage, source, 'Image.load()', lambda image: getattr(image, 'n_frames', 1)
+        )
         if frames <= 1:
-            # from pydraw.errors import PydrawError
-
             raise PydrawError('Image#load(): image is not animated.')
         return frames
 
@@ -3374,52 +3566,58 @@ class TkBackend(ScreenBackend):
     def run(self, step, frame_duration):
         if self.closed:
             raise BackendTerminated()
-        active = [True]
-        scheduled = [None]
-        failure = [None]
-        next_frame_time = [time.perf_counter()]
+        failure = None
+        next_frame_time = time.perf_counter()
+
+        def schedule(delay):
+            try:
+                self._scheduled_frame = self.root.after(delay, tick)
+            except self.tk.TclError:
+                self._tk_failure('schedule the next frame')
 
         def tick():
-            if not active[0]:
+            nonlocal failure, next_frame_time
+            self._scheduled_frame = None
+            if self.closed:
                 return
             try:
                 step()
-            except BaseException as error:
-                active[0] = False
-                failure[0] = (error, error.__traceback__)
-                self.root.quit()
-                return
-            if active[0]:
+                if self.closed:
+                    return
                 now = time.perf_counter()
-                next_frame_time[0] += frame_duration
-                if now - next_frame_time[0] > frame_duration:
-                    next_frame_time[0] = now
-                remaining = max(0.0, next_frame_time[0] - now)
-                delay_ms = max(1, math.ceil(remaining * 1000))
-                scheduled[0] = self.root.after(delay_ms, tick)
+                next_frame_time += frame_duration
+                if now - next_frame_time > frame_duration:
+                    next_frame_time = now
+                delay_ms = max(1, math.ceil((next_frame_time - now) * 1000))
+                schedule(delay_ms)
+            except BaseException as error:
+                # Re-raise outside Tk's callback wrapper with the original traceback.
+                failure = error
+                if not self.closed:
+                    self.root.quit()
 
-        scheduled[0] = self.root.after(1, tick)
+        schedule(1)
         self.running = True
         try:
             self.root.mainloop()
-        except self.tk.TclError as error:
-            raise BackendTerminated() from error
+        except self.tk.TclError:
+            self._tk_failure('run the window event loop')
         finally:
             self.running = False
-            active[0] = False
-            if scheduled[0] is not None:
-                try:
-                    self.root.after_cancel(scheduled[0])
-                except self.tk.TclError:
-                    pass
-        if failure[0] is not None:
-            error, traceback = failure[0]
-            raise error.with_traceback(traceback)
+            self._cancel_frame()
+        if failure is not None:
+            raise failure
+        if self.closed:
+            raise BackendTerminated()
 
     def close(self):
-        self.closed = True
-        self.canvas.delete('all')
-        self.root.destroy()
+        if self.closed:
+            return
+        self._mark_closed()
+        try:
+            self.root.destroy()
+        except self.tk.TclError:
+            pass
 
 
 class TkRuntime(Runtime):
@@ -3491,9 +3689,11 @@ class Screen:
 
         self._title = title
         self._color = Color('white')
+        self._has_background_image = False
         self._backend.set_background(self._color.rgb())
 
         self._objects = []  # Store objects on the screen :)
+        self._pens = set()  # Pens with retained strokes, including standalone pens.
         self._render_queue = RenderQueue()
         self._fullscreen = False
         self._updating = False
@@ -3512,6 +3712,7 @@ class Screen:
 
         self._frame_hooks = []
         self.registry = {}  # The input function registry (stores input callbacks)
+        self._pointer_cache = {}
 
     def title(self, title: str = None) -> str:
         """
@@ -3523,35 +3724,48 @@ class Screen:
 
         if title is not None:
             verify(title, str)
+            self._call_backend('set_title', title)
             self._title = title
-            self._backend.set_title(title)
 
         return self._title
 
     def color(self, color: Color = None) -> Color:
         """
-        Get or set the background color of the screen.
+        Get or set the background color. Setting a color replaces any background
+        picture, even when reusing the current color. Reading it leaves the picture in place.
 
-        :param color: the color to set the background to
+        :param color: the background color. Color.NONE is unsupported.
         :return: The current background color.
         """
 
         if color is not None:
-            verify(color, Color)
+            Color._require_solid(color, 'Screen.color()')
+            self._call_backend('set_background', color.rgb())
+            if self._has_background_image:
+                self._call_backend('set_background_image', None)
+                self._has_background_image = False
             self._color = color
-            self._backend.set_background(color.rgb())
         return self._color
 
     def picture(self, pic: str) -> None:
         """
-        Set the background picture of the screen.
+        Set the background picture. It survives clear, reset and Scene changes
+        until another picture or an explicit background color replaces it.
 
-        :param pic: the path to said picture from the file
+        On Tk, PNG and GIF work directly. JPEG files require Pillow
+        (``pip install pillow``). If loading fails, the previous background
+        stays in place. Catch ``PydrawError`` to handle the failure and continue.
+
+        :param pic: path to the background image
+        :raises InvalidArgumentError: if the path is invalid or Tk cannot read the file
+        :raises UnsupportedError: if the image requires an unavailable dependency or exceeds Pillow's size limit
         :return: None
         """
 
-        verify(pic, str)
-        self._backend.set_background_image(pic)
+        if type(pic) is not str:
+            raise InvalidArgumentError('Screen.picture(): expected an image path.')
+        self._call_backend('set_background_image', pic)
+        self._has_background_image = True
 
     def resize(self, width: int, height: int) -> None:
         """
@@ -3565,7 +3779,8 @@ class Screen:
         """
 
         verify(width, int, height, int)
-        self._backend.resize(width, height)
+        self._call_backend('resize', width, height)
+        self._check_open()
 
     def size(self) -> (int, int):
         """
@@ -3575,15 +3790,10 @@ class Screen:
         :return: a tuple containing the width and height of the WINDOW
         """
 
-        return self._backend.window_size()
+        return self._call_backend('window_size')
 
     def _dims(self) -> tuple:
-        """
-        Returns the (width, height) of the CANVAS, memoized. The cache is cleared
-        by the <Configure> binding installed in __init__ whenever the canvas is
-        resized, so this stays correct for resizable/fullscreen windows too.
-        :return: a (width, height) tuple, or (-1, -1) while tkinter is shutting down
-        """
+        """Return the last known canvas dimensions, including during Scene.stop()."""
 
         return self._backend.canvas_size()
 
@@ -3662,7 +3872,9 @@ class Screen:
         :return: True if accept was pressed, False if cancel was pressed
         """
         verify(text, str, title, str, accept_text, str, cancel_text, str)
-        return self._backend.alert(text, title, accept_text, cancel_text)
+        result = self._call_backend('alert', text, title, accept_text, cancel_text)
+        self._check_open()
+        return result
 
     def prompt(self, text: str, title: str = 'Prompt') -> Optional[str]:
         """
@@ -3675,8 +3887,8 @@ class Screen:
 
         verify(text, str, title, str)
 
-        response = self._backend.prompt(text, title)
-        self._backend.listen()
+        response = self._call_backend('prompt', text, title)
+        self._call_backend('listen')
         return response
 
     def grid(self, rows: int = None, cols: int = None, cellsize: tuple = (50, 50), helpers: bool = True):
@@ -3693,13 +3905,13 @@ class Screen:
         """
         # from pydraw import Line, Text
 
-        verify(rows, int, cols, int, cellsize, tuple, helpers, bool)
+        verify(rows, (int, None), cols, (int, None), cellsize, tuple, helpers, bool)
         width, height = self.width(), self.height()
         if rows is not None and not 1 <= rows <= height:
             raise InvalidArgumentError('Screen#grid(): rows must be between 1 and the screen height.')
         if cols is not None and not 1 <= cols <= width:
             raise InvalidArgumentError('Screen#grid(): cols must be between 1 and the screen width.')
-        if cellsize is None or len(cellsize) != 2 or any(
+        if len(cellsize) != 2 or any(
                 type(step) not in (int, float) or not 1 <= step < math.inf for step in cellsize):
             raise InvalidArgumentError('Screen#grid(): expected a finite cell width and height of at least 1 pixel.')
 
@@ -3739,7 +3951,7 @@ class Screen:
 
     def toggle_grid(self, value=None):
         """Toggle grid visibility, or explicitly show (``True``) or hide (``False``) it."""
-        verify(value, bool)
+        verify(value, (bool, None))
         if value is None:
             value = not self._gridstate
         if self._gridstate is None:
@@ -3755,32 +3967,6 @@ class Screen:
         """Return the grid's lines as a tuple, excluding coordinate labels."""
 
         return tuple(self._gridlines)
-
-    def _redraw_grid(self):
-        """
-        An internal method to redraw the grid to the screen after screen.clear() is called.
-        """
-        # from pydraw import Line, Text
-
-        new_lines = []
-        for line in self._gridlines:
-            new_line = Line(self, line.pos1(), line.pos2(), color=line.color())
-            line.remove()
-            self._objects.remove(new_line)  # Still don't want this in the main objects list.
-            new_lines.append(new_line)
-
-        new_helpers = []
-        for helper in self._helpers:
-            new_helper = Text(self, helper.text(), helper.x(), helper.y(), color=helper.color(), size=helper.size())
-            helper.remove()
-            self._objects.remove(new_helper)
-            new_helpers.append(new_helper)
-
-        self._gridlines.clear()
-        self._gridlines = new_lines
-
-        self._helpers.clear()
-        self._helpers = new_helpers
 
     def grab(self, filename: str = None) -> str:
         """
@@ -3799,7 +3985,7 @@ class Screen:
         if not filename.endswith('.png'):
             filename += '.png'
 
-        return self._backend.grab(filename)
+        return self._call_backend('grab', filename)
 
     def fullscreen(self, fullscreen: bool = None) -> bool:
         """
@@ -3814,7 +4000,7 @@ class Screen:
 
         if fullscreen is not None:
             verify(fullscreen, bool)
-            self._fullscreen = self._backend.set_fullscreen(fullscreen)
+            self._fullscreen = self._call_backend('set_fullscreen', fullscreen)
             self.update()
 
         return self._fullscreen
@@ -3871,6 +4057,17 @@ class Screen:
         :param obj: the Object to add back.
         :return: None
         """
+        # from pydraw import Object
+
+        if not isinstance(obj, Object):
+            raise InvalidArgumentError(
+                f'Screen#add(): expected an Object; received {type(obj)} ({obj!r}).'
+            )
+
+        if getattr(obj, '_screen', None) is not self:
+            raise InvalidArgumentError(
+                'Screen#add(): object does not belong to this Screen.'
+            )
 
         if obj in self._objects:
             raise PydrawError(
@@ -3884,7 +4081,11 @@ class Screen:
 
     # noinspection PyProtectedMember
     def remove(self, obj):
-        """Remove an object from the screen. Use :meth:`add` to restore it."""
+        """Remove an object and its trail. :meth:`add` restores the object without old strokes."""
+        pen = getattr(obj, '_pen', None)
+        if pen is not None and pen in self._pens:
+            pen.stop()
+            pen.clear()
         render_id = getattr(obj, '_render_id', None)
         if render_id is None:
             render_id = getattr(obj, '_ref', None)
@@ -3917,7 +4118,7 @@ class Screen:
 
     def clear(self) -> None:
         """
-        Remove all registered user objects from the Screen.
+        Remove all registered user objects and stop and erase all Pen strokes.
 
         Screen decorations such as grid lines and coordinate helpers are
         preserved, as are the background color or image, input handlers, and
@@ -3929,7 +4130,9 @@ class Screen:
 
         for i in range(len(self._objects) - 1, -1, -1):
             self._objects[i].remove()
-        self.color(self._color)
+        for pen in tuple(self._pens):
+            pen.stop()
+            pen.clear()
 
     def scene(self, scene=None):
         """
@@ -3954,6 +4157,7 @@ class Screen:
                 f'Screen#scene(): expected a Scene; received {type(scene)} ({scene!r}).'
             )
 
+        self._check_open()
         if self._updating:
             self._pending_scene = scene
             return scene
@@ -3975,6 +4179,7 @@ class Screen:
             scene._activate(self)
         except BaseException:
             self.registry.clear()
+            self._pointer_cache.clear()
             self._scene = None
             self._scene_frame_time = None
             if scene.screen() is self:
@@ -4031,6 +4236,7 @@ class Screen:
         # registry live would let that event reach a scene whose objects have
         # already been detached from this Screen.
         self.registry.clear()
+        self._pointer_cache.clear()
 
         self._clear_grid()
         self.clear()
@@ -4120,6 +4326,23 @@ class Screen:
         if hook in self._frame_hooks:
             self._frame_hooks.remove(hook)
 
+    @property
+    def _active_backend(self):
+        """Guard platform calls made outside the frame loop, including in dialogs."""
+        self._check_open()
+        return self._backend
+
+    def _call_backend(self, method_name, *args):
+        """Invoke a backend method and exit cleanly if closure occurs mid-call."""
+        try:
+            return getattr(self._active_backend, method_name)(*args)
+        except BackendTerminated:
+            self.exit()
+
+    def _check_open(self):
+        if self._backend.closed:
+            self.exit()
+
     def update(self) -> None:
         """
         Process and present one complete frame.
@@ -4139,18 +4362,31 @@ class Screen:
 
         self._updating = True
         try:
-            for event in self._backend.poll_events():
+            for event in self._active_backend.poll_events():
+                self._check_open()
                 self._dispatch_input_event(event)
-            self._apply_pending_scene()
+            self._check_open()
+            if self._apply_pending_scene():
+                self._check_open()
             for hook in tuple(self._frame_hooks):
+                self._check_open()
                 hook()
-            self._apply_pending_scene()
+            self._check_open()
+            if self._apply_pending_scene():
+                self._check_open()
             self._update_scene()
-            self._apply_pending_scene()
-            self._backend.present(self._render_queue.take())
+            self._check_open()
+            if self._apply_pending_scene():
+                self._check_open()
+            frame = self._render_queue.take()
+            try:
+                self._active_backend.present(frame)
+            except PydrawError:
+                self._render_queue.retry(frame)
+                raise
+            self._check_open()
         except BackendTerminated:
-            print('Terminated.')
-            exit(0)
+            self.exit()
         finally:
             self._updating = False
 
@@ -4205,7 +4441,10 @@ class Screen:
 
         self._looping = True
         try:
-            self._backend.run(self.update, frame_duration)
+            self._active_backend.run(self.update, frame_duration)
+            self._check_open()
+        except BackendTerminated:
+            self.exit()
         finally:
             self._looping = False
             self._pending_scene = None
@@ -4213,24 +4452,30 @@ class Screen:
 
     def exit(self) -> None:
         """
-        Called at the end of pydraw programs as an event for successful program execution and termination.
-        To keep a program open, use Screen.loop().
-
-        :return: None
+        Stop the active Scene, close the window and raise ``SystemExit(0)``.
+        Closing the Tk window during ``update()`` or ``loop()`` has the same effect.
         """
 
         # Prevent queued Tk events from reaching callbacks while the canvas and
         # its objects are being destroyed.
         self._pending_scene = None
-        self._deactivate_scene()
         self.registry.clear()
-        self._backend.close()
-        exit(0)
+        self._pointer_cache.clear()
+        try:
+            self._deactivate_scene()
+        finally:
+            self._backend.close()
+        raise SystemExit(0) from None
 
     def listen(self) -> None:
         """
         Inspect the caller's module for input functions and register them as
         callbacks. The input type is determined by each function's name.
+        When there is no module, look in the caller's globals.
+
+        For mousedown, mouseup and mousedrag, accept both location and
+        button, just location, or no arguments. A handler with ``*args``
+        receives both values in that order.
 
         Allowed Names:
           - mousedown
@@ -4244,33 +4489,45 @@ class Screen:
         :return: None
         """
 
-        frm = inspect.stack()[1]
-        mod = inspect.getmodule(frm[0])
-        for (name, function) in inspect.getmembers(mod, inspect.isfunction):
-            if name.lower() not in _HANDLER_NAMES:
-                continue
-
-            self.registry[name.lower()] = function
-            # print('Registered input-function:', name)
+        caller = inspect.currentframe().f_back
+        module = inspect.getmodule(caller)
+        if module is not None:
+            functions = inspect.getmembers(module, inspect.isfunction)
+        else:
+            namespace = caller.f_globals
+            # exec() can put top-level definitions in a separate locals dict.
+            if caller.f_code.co_name == '<module>' and caller.f_locals is not namespace:
+                namespace = {**namespace, **caller.f_locals}
+            functions = ((name, value) for name, value in namespace.items()
+                         if isinstance(name, str) and inspect.isfunction(value))
+        for name, function in functions:
+            if name.lower() in _HANDLER_NAMES:
+                self.registry[name.lower()] = function
 
         self._listen()
 
     def _listen(self):
-        self._backend.set_handlers(tuple(name for name in self.registry if name in INPUT_TYPES))
-        self._backend.listen()
+        self._call_backend('set_handlers', tuple(name for name in self.registry if name in INPUT_TYPES))
+        self._call_backend('listen')
 
     class Key:
-        """A key passed to a keyboard callback. Compare it directly with a string."""
+        """A key passed to a keyboard callback.
+
+        Key names are normalized to lowercase. String comparisons ignore case,
+        so ``key == 'Left'`` and ``key == 'left'`` work equally well. Lists can
+        hold Key objects directly. For a set or dictionary key, use ``str(key)``
+        to get the lowercase name. Key objects are intentionally unhashable.
+        """
 
         def __init__(self, key: str):
-            self._key = key
+            if type(key) is not str:
+                raise InvalidArgumentError(
+                    f'Screen.Key(): expected a string, received {key!r}.'
+                )
+            self._key = key.lower()
 
         def key(self) -> str:
-            """
-            Returns the string for the key.
-
-            :return: the key in ascii
-            """
+            """Return the lowercase key name, equivalent to ``str(key)``."""
             return self._key
 
         def __repr__(self):
@@ -4286,16 +4543,11 @@ class Screen:
             return other + str(self)
 
         def __eq__(self, obj) -> bool:
-            """
-            Overrides the equals operator so that we can compare with strings! Fantastic!
-
-            :param obj: the object to compare to
-            :return: if the key is equal to the object.
-            """
+            """Compare key names case-insensitively with other Keys and strings."""
             if type(obj) is self.__class__:
                 return obj.key() == self.key()
             elif type(obj) is str:
-                return obj.lower() == self.key().lower()
+                return obj.lower() == self.key()
             else:
                 return False
 
@@ -4338,71 +4590,66 @@ class Screen:
 
         self.registry['keypress'](self.Key(key.lower()))
 
-    def _mousedown(self, button, location) -> None:
+    @staticmethod
+    def _resolve_pointer_mode(kind, handler) -> str:
+        signature = inspect.signature(handler)
+        positional = [p.name for p in signature.parameters.values()
+                      if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+        legacy = positional[:2] == ['button', 'location']
+        sentinel = object()
+
+        # Bind before invoking the handler so a TypeError in student code
+        # propagates unchanged and the handler is never called twice.
+        for mode, args, kwargs in (
+            ('legacy' if legacy else 'pair', (sentinel, sentinel), {}),
+            ('kw_button', (sentinel,), {'button': sentinel}),
+            ('location', (sentinel,), {}),
+            ('none', (), {}),
+        ):
+            try:
+                signature.bind(*args, **kwargs)
+            except TypeError:
+                continue
+            return mode
+
+        raise InvalidArgumentError(
+            f'{kind}(): expected {kind}(location, button), {kind}(location), or {kind}().'
+        )
+
+    def _dispatch_pointer(self, kind, button, location) -> None:
         self._mouse = location
-
-        if 'mousedown' not in self.registry:
+        handler = self.registry.get(kind)
+        if handler is None:
             return
 
-        signature = inspect.signature(self.registry['mousedown'])
-        keys = list(signature.parameters.keys())
+        cached = self._pointer_cache.get(kind)
+        if cached is not None and cached[0] is handler:
+            mode = cached[1]
+        else:
+            mode = self._resolve_pointer_mode(kind, handler)
+            self._pointer_cache[kind] = (handler, mode)
 
-        if len(keys) == 1:
-            self.registry['mousedown'](location)
-            return
-        if keys[0] == "button" and keys[1] == "location":
-            self.registry['mousedown'](button, location)
-            print("[WARNING] in `mousedown` | Argument Pattern: (button, location) has been deprecated, "
+        if mode == 'pair':
+            handler(location, button)
+        elif mode == 'location':
+            handler(location)
+        elif mode == 'none':
+            handler()
+        elif mode == 'kw_button':
+            handler(location, button=button)
+        else:
+            handler(button, location)
+            print(f"[WARNING] in `{kind}` | Argument Pattern: (button, location) has been deprecated, "
                   "please use (location, button) instead.")
-            return
 
-        self.registry['mousedown'](location, button)
+    def _mousedown(self, button, location) -> None:
+        self._dispatch_pointer('mousedown', button, location)
 
     def _mouseup(self, button, location) -> None:
-        self._mouse = location
-
-        if 'mouseup' not in self.registry:
-            return
-
-        signature = inspect.signature(self.registry['mouseup'])
-        keys = list(signature.parameters.keys())
-
-        if len(keys) == 1:
-            self.registry['mouseup'](location)
-            return
-        if keys[0] == "button" and keys[1] == "location":
-            self.registry['mouseup'](button, location)
-            print("[WARNING] in `mouseup` | Argument Pattern: (button, location) has been deprecated, "
-                  "please use (location, button) instead.")
-            return
-
-        self.registry['mouseup'](location, button)
-
-    def _mouseclick(self, button, location) -> None:
-        if 'mouseclick' not in self.registry:
-            return
-
-        self.registry['mouseclick'](button, location)
+        self._dispatch_pointer('mouseup', button, location)
 
     def _mousedrag(self, button, location) -> None:
-        self._mouse = location
-
-        if 'mousedrag' not in self.registry:
-            return
-
-        signature = inspect.signature(self.registry['mousedrag'])
-        keys = list(signature.parameters.keys())
-
-        if len(keys) == 1:
-            self.registry['mousedrag'](location)
-            return
-        if keys[0] == "button" and keys[1] == "location":
-            self.registry['mousedrag'](button, location)
-            print("[WARNING] in `mousedrag` | Argument Pattern: (button, location) has been deprecated, "
-                  "please use (location, button) instead.")
-            return
-
-        self.registry['mousedrag'](location, button)
+        self._dispatch_pointer('mousedrag', button, location)
 
     def _mousemove(self, location) -> None:
         # We will update our internal storage of the mouse-location no matter what
@@ -4546,6 +4793,9 @@ from typing import TYPE_CHECKING, NoReturn, Optional, Tuple, Union, List, overlo
 
 # from pydraw.overload import overload
 
+if TYPE_CHECKING:
+    from .compound import CompoundObject
+
 _NORMALIZED_SHAPE_SIZE = 20
 NoneType = type(None)
 
@@ -4553,16 +4803,17 @@ NoneType = type(None)
 class Pen:
     """Draw a trail by moving the pen between points.
 
-    Call :meth:`start` before moving a standalone pen. A pen returned by
-    :meth:`Object.pen` starts drawing automatically.
+    A standalone pen starts paused. Move it to the desired starting point,
+    then call :meth:`start` to draw. A pen returned by :meth:`Object.pen`
+    starts drawing automatically.
     """
 
     def __init__(self, screen: Screen, x: float, y: float, color: Color = Color('black'), width: int = 2, top: bool = False):
+        verify(screen, Screen, width, int, top, bool)
+        Color._require_solid(color, 'Pen()')
         self._screen = screen
-        self._coordinates = []  # contains all coordinates of the lines
+        self._coordinates = []
         self._location = Location(x, y)  # used for when _drawing = False
-
-        # self._coordinates.append(Location(x, y))
 
         self._color = color
         self._width = width
@@ -4570,7 +4821,6 @@ class Pen:
 
         self._drawing = False
 
-        self._history = []  # stores old line _refs for clearing
         self._ref = None  # currentLine
         self._strokes = {}
         self._stroke_visibility = {}
@@ -4595,60 +4845,8 @@ class Pen:
     def move(self, *, dx: float = ..., dy: float = ...) -> Location: ...
 
     def move(self, *args, **kwargs):
-        """
-        Adds a new coordinate to the pen line with a passed difference from the previous coordinate.
-        Requires coordinates to be len > 0.
-
-        Can take two numbers (dx, dy), a tuple, or a Location
-
-        :param dx: the dx to move by
-        :param dy: the dy to move by
-        :return: the location (after change)
-        """
-
-        diff = (0, 0)
-
-        # Basically we don't have an empty tuple at the start.
-        if len(args) > 0 and (type(args[0]) is float or type(args[0]) is int or type(args[0]) is Location or
-                              type(args[0]) is tuple and not len(args[0]) == 0):
-            if len(args) == 1 and (type(args[0]) is tuple or type(args[0]) is Location):
-                diff = (args[0][0], args[0][1])
-            elif len(args) == 2 and all(type(arg) is float or type(arg) is int for arg in args):
-                diff = (args[0], args[1])
-            else:
-                raise InvalidArgumentError(
-                    'Pen#move(): expected a tuple/Location or two numbers (dx, dy).'
-                )
-        elif len(kwargs) == 0:
-            raise InvalidArgumentError(
-                'Pen#move(): expected a tuple/Location or two numbers (dx, dy).'
-            )
-
-        verify_keywords(kwargs, ('dx', 'dy'), 'Pen#move()', case_sensitive=False)
-        for (name, value) in kwargs.items():
-            if type(value) is not int and type(value) is not float:
-                raise InvalidArgumentError(
-                    'Pen#move(): expected a tuple/Location or two numbers (dx, dy).'
-                )
-
-            name = name.lower()
-            if name == 'dx':
-                diff = (value, diff[1])
-            elif name == 'dy':
-                diff = (diff[0], value)
-
-        if not len(self._coordinates) > 0:
-            raise PydrawError('Pen#move(): cannot move before the Pen has been started.')
-
-        current = self.location()
-        location = Location(current.x() + diff[0], current.y() + diff[1])
-        if self._drawing:
-            self._coordinates.append(location)
-        else:
-            self._location = location
-
-        self._update()
-        return location
+        """Move by an offset and return the new position. A paused pen leaves no mark."""
+        return self._move_to(self.location().clone().move(*args, **kwargs))
 
     @_overload
     def moveto(self, x: float, y: float) -> Location: ...
@@ -4663,76 +4861,34 @@ class Pen:
     def moveto(self, *, x: float = ..., y: float = ...) -> Location: ...
 
     def moveto(self, *args, **kwargs):
-        """
-        Adds a new coordinate to the pen line.
+        """Move to a point and return the new position. A paused pen leaves no mark."""
+        return self._move_to(self.location().clone().moveto(*args, **kwargs))
 
-        Can take two coordinates (x, y), a tuple, or a Location
-
-        :param x: the x to move to
-        :param y: the y to move to
-        :return: the location (after change)
-        """
-
-        # Seed from the effective current position so partial calls work both
-        # while drawing and after the pen has stopped.
-        current = self.location()
-        location = (current.x(), current.y())
-
-        # Basically we don't have an empty tuple at the start.
-        if len(args) > 0 and (type(args[0]) is float or type(args[0]) is int or type(args[0]) is Location or
-                              type(args[0]) is tuple and not len(args[0]) == 0):
-            if len(args) == 1 and (type(args[0]) is tuple or type(args[0]) is Location):
-                location = (args[0][0], args[0][1])
-            elif len(args) == 2 and all(type(arg) is float or type(arg) is int for arg in args):
-                location = (args[0], args[1])
-            else:
-                raise InvalidArgumentError(
-                    'Pen#moveto(): expected a tuple/Location or two numbers (x, y).'
-                )
-        elif len(kwargs) == 0:
-            raise InvalidArgumentError(
-                'Pen#moveto(): expected a tuple/Location or two numbers (x, y).'
-            )
-
-        verify_keywords(kwargs, ('x', 'y'), 'Pen#moveto()', case_sensitive=False)
-        for (name, value) in kwargs.items():
-            if type(value) is not int and type(value) is not float:
-                raise InvalidArgumentError(
-                    'Pen#moveto(): expected a tuple/Location or two numbers (x, y).'
-                )
-
-            name = name.lower()
-            if name == 'x':
-                location = (value, location[1])
-            elif name == 'y':
-                location = (location[0], value)
-
-        if not len(self._coordinates) > 0:
-            raise PydrawError('Pen#moveto(): cannot move before the Pen has been started.')
-
-        new_location = Location(location[0], location[1])
+    def _move_to(self, location):
         if self._drawing:
-            self._coordinates.append(new_location)
+            self._coordinates.append(location)
+            self._update()
         else:
-            self._location = new_location
-
-        self._update()
-        return new_location
+            self._location = location
+        return location
 
     def coordinates(self, *coords: Union[Location, Tuple[float, float]]) -> List[Location]:
         """Get the current stroke's points or replace them with the supplied points."""
 
         if len(coords) > 0:
-            self._coordinates = []
+            if self._ref is None:
+                raise PydrawError('Pen#coordinates(): Pen has not been started.')
 
+            parsed = []
             for pos in coords:
                 if type(pos) is tuple or type(pos) is Location:
-                    self._coordinates.append(Location(pos[0], pos[1]))
+                    parsed.append(Location(pos))
                 else:
                     raise InvalidArgumentError(
                         'Pen#coordinates(): expected only tuples or Locations.'
                     )
 
+            self._coordinates = parsed
             self._update()
 
         return self._coordinates
@@ -4756,8 +4912,6 @@ class Pen:
             self._location = self._coordinates[-1]
             # don't clear coordinates in case they get altered after we are done drawing
 
-        if self._ref is not None:
-            self._history.append(self._ref)
         self._drawing = False
 
     def drawing(self, drawing: bool = None) -> bool:
@@ -4781,33 +4935,27 @@ class Pen:
 
     # noinspection PyProtectedMember
     def clear(self):
-        """
-        Clear the line from the screen and all history (coordinates).
-        """
-
-        if len(self._coordinates) > 0:
-            self._location = Location(self._coordinates[-1])
-
-        for line in self._history:
-            self._remove_stroke(line)
-        self._history.clear()
+        """Erase all strokes while preserving the current position and drawing state."""
+        self._location = self.location().clone()
+        for render_id in tuple(self._strokes):
+            if self._drawing and render_id == self._ref:
+                continue
+            self._remove_stroke(render_id)
 
         if self._drawing:
-            self._coordinates = [Location(self._location)]
-            if self._ref is not None:
-                self._strokes[self._ref] = self._coordinates
-                self._stroke_visibility[self._ref] = False
-                self._screen._invalidate_render(self._ref)
+            self._coordinates = [self._location.clone()]
+            self._strokes[self._ref] = self._coordinates
+            self._stroke_visibility[self._ref] = False
+            self._screen._invalidate_render(self._ref)
         else:
             self._coordinates = []
-            if self._ref is not None:
-                self._remove_stroke(self._ref)
-                self._ref = None
+            self._ref = None
+            self._screen._pens.discard(self)
 
     def color(self, color: Color = None) -> Color:
         """Get or set the color of the pen's strokes."""
         if color is not None:
-            verify(color, Color)
+            Color._require_solid(color, 'Pen.color()')
 
             if self._color == color:
                 return self._color
@@ -4839,6 +4987,7 @@ class Pen:
         return self._top
 
     def _setup(self):
+        self._screen._pens.add(self)
         render_id = self._screen._allocate_render_id()
         self._ref = render_id
         self._strokes[render_id] = self._coordinates
@@ -4875,7 +5024,6 @@ class Pen:
         self._screen._invalidate_render(self._ref)
 
     def _update_all(self):
-        self._update()
         for render_id in self._strokes:
             self._screen._invalidate_render(render_id)
 
@@ -4895,7 +5043,7 @@ class Object:
                 parent._invalidate_bounds()
 
     def __init__(self, screen: Screen, x: float = 0, y: float = 0, location: Location = None):
-        verify(screen, Screen, x, (float, int), y, (float, int), location, Location)
+        verify(screen, Screen, x, (float, int), y, (float, int), location, (Location, None))
 
         self._screen = screen
         self._location = location if location is not None else Location(x, y)
@@ -5030,7 +5178,8 @@ class Object:
     def pen(self, color: Color = Color('black'), width: int = 2, top: bool = False) -> Pen:
         """Start or resume a trail and return its pen. Shapes draw from their center."""
         self._check_pen_supported('pen()')
-        verify(color, Color, width, int, top, bool)
+        Color._require_solid(color, 'Object.pen()')
+        verify(width, int, top, bool)
 
         if self._pen is None:
             location = self._pen_location()
@@ -5041,6 +5190,8 @@ class Object:
             self._pen.color(color)
             self._pen.width(width)
             self._pen.top(top)
+            if not self._pen.drawing():
+                self._pen.moveto(self._pen_location())
 
         self._pen.drawing(True)
         return self._pen
@@ -5103,6 +5254,10 @@ class Renderable(Object):
     """
     Base class for drawable, transformable shapes.
 
+    Dimensions are signed. Before rotation, a negative width extends left
+    of the anchor and a negative height extends upward. Use :meth:`bounds`
+    for the enclosing box with nonnegative dimensions.
+
     Subclasses provide their own geometry and rendering details. ``update()``
     synchronizes the rendered object with its current state; subclasses may
     rebuild geometry when a change cannot be applied in place.
@@ -5149,6 +5304,8 @@ class Renderable(Object):
                  rotation: float = 0,
                  visible: bool = True,
                  location: Location = None):
+        verify(width, (float, int), height, (float, int), color, Color, border, (Color, None),
+               fill, bool, rotation, (float, int), visible, bool)
         super().__init__(screen, x, y, location)
         self._width = width
         self._height = height
@@ -5365,7 +5522,7 @@ class Renderable(Object):
         location = Location(self._center(centroid=centroid))
 
         if len(args) != 0:
-            if type(args[0]) is Location or type(args[0]) is tuple:
+            if len(args) == 1 and (type(args[0]) is Location or type(args[0]) is tuple):
                 location.moveto(args[0])
             elif type(args[0]) == float or type(args[0]) is int:
                 if len(args) != 2:
@@ -5660,15 +5817,12 @@ class Renderable(Object):
         return self._width, self._height, self._angle % 360
 
     def clone(self):
-        """
-        Clone this renderable!
-
-        :return: a Renderable
-        """
-
-        constructor = type(self)
-        return constructor(self._screen, self.x(), self.y(), self.width(), self.height(), self.color(), self.border(),
-                           self.fill(), self.rotation(), self.visible())
+        """Create an independent shape with the same geometry and appearance."""
+        clone = type(self)(self._screen, self.x(), self.y(), self.width(), self.height(),
+                           self.color(), self.border(), self.fill(),
+                           rotation=self.rotation(), visible=self.visible())
+        clone.border_width(self.border_width())
+        return clone
 
     def vertices(self) -> list:
         """
@@ -5736,9 +5890,13 @@ class Renderable(Object):
             x, y = Location(*args)
 
         # A polygon's vertices can extend outside its nominal dimensions.
+        # The anchor can be either end of each axis when dragging or resizing.
         if not isinstance(self, (CustomRenderable, Polygon)) and self._angle == 0:
-            if not (self.x() <= x <= self.x() + self.width()
-                    and self.y() <= y <= self.y() + self.height()):
+            x1, y1 = self.x(), self.y()
+            x2, y2 = x1 + self.width(), y1 + self.height()
+            if not (x1 <= x <= x2 or x2 <= x <= x1):
+                return False
+            if not (y1 <= y <= y2 or y2 <= y <= y1):
                 return False
 
         # Pre-extract raw (x, y) floats once so the ray-cast loop does pure
@@ -5790,16 +5948,18 @@ class Renderable(Object):
 
         return not (count % 2 == 0)
 
-    def overlaps(self, other: 'Renderable') -> bool:
-        """
-        Returns if this object is overlapping with the passed object.
-
-        :param other: another Renderable instance.
-        :return: true if they are overlapping, false if not.
-        """
+    def overlaps(self, other: 'Union[Renderable, CompoundObject]') -> bool:
+        """Test for contact with a shape or any renderable member of a group."""
 
         if not isinstance(other, Renderable):
-            raise TypeError('Passed non-renderable into Renderable#overlaps(), which takes only Renderables!')
+            # CompoundObject imports Renderable. Defer this import until both exist.
+            # from pydraw.compound import CompoundObject
+
+            if isinstance(other, CompoundObject):
+                return other.overlaps(self)
+            raise InvalidArgumentError(
+                f'Renderable.overlaps(): expected a Renderable or CompoundObject, received {type(other).__name__}.'
+            )
 
         # Visibility only controls drawing. Collisions use the same live geometry.
         bounds = self.bounds()
@@ -6168,19 +6328,22 @@ class RoundedRectangle(CustomRenderable):
             ]
         else:
             segments = max(2, min(8, int(math.ceil(radius / 4))))
+            # Reflect the corner offsets and arcs along with the rectangle.
+            rx = math.copysign(radius, width)
+            ry = math.copysign(radius, height)
             corners = (
-                (x + width - radius, y + radius, -90),
-                (x + width - radius, y + height - radius, 0),
-                (x + radius, y + height - radius, 90),
-                (x + radius, y + radius, 180),
+                (x + width - rx, y + ry, -90),
+                (x + width - rx, y + height - ry, 0),
+                (x + rx, y + height - ry, 90),
+                (x + rx, y + ry, 180),
             )
             vertices = []
             for center_x, center_y, start_angle in corners:
                 for step in range(segments + 1):
                     angle = math.radians(start_angle + 90 * step / segments)
                     vertices.append(Location._raw(
-                        center_x + radius * math.cos(angle),
-                        center_y + radius * math.sin(angle),
+                        center_x + rx * math.cos(angle),
+                        center_y + ry * math.sin(angle),
                     ))
 
         if self._angle % 360 != 0:
@@ -6209,6 +6372,21 @@ class CustomPolygon(CustomRenderable):
                  fill: bool = True,
                  rotation: float = 0,
                  visible: bool = True):
+        verify(screen, Screen, color, Color, border, (Color, None), fill, bool,
+               rotation, (float, int), visible, bool)
+        if not isinstance(vertices, (list, tuple)) or len(vertices) < 3:
+            raise InvalidArgumentError(
+                'CustomPolygon(): expected at least three vertices.'
+            )
+
+        real_vertices = []
+        for vertex in vertices:
+            if type(vertex) is not Location and type(vertex) is not tuple:
+                raise InvalidArgumentError(
+                    'CustomPolygon(): each vertex must be a Location or (x, y) tuple.'
+                )
+            real_vertices.append(Location(vertex))
+
         self._screen = screen
         self._color = color
         self._border = border if border is not None else Color.NONE
@@ -6217,30 +6395,10 @@ class CustomPolygon(CustomRenderable):
         self._angle = rotation
         self._visible = visible
 
-        if len(vertices) < 3:
-            raise InvalidArgumentError(
-                'CustomPolygon(): expected at least three vertices.'
-            )
-
-        xmin = vertices[0][0]
-        xmax = vertices[0][0]
-        ymin = vertices[0][1]
-        ymax = vertices[0][1]
-
-        real_vertices = []
-        for vertex in vertices:
-            new_vertex = Location(vertex[0], vertex[1])
-            real_vertices.append(new_vertex)
-
-            if new_vertex.x() < xmin:
-                xmin = new_vertex.x()
-            if new_vertex.x() > xmax:
-                xmax = new_vertex.x()
-
-            if new_vertex.y() < ymin:
-                ymin = new_vertex.y()
-            if new_vertex.y() > ymax:
-                ymax = new_vertex.y()
+        xmin = min(vertex.x() for vertex in real_vertices)
+        xmax = max(vertex.x() for vertex in real_vertices)
+        ymin = min(vertex.y() for vertex in real_vertices)
+        ymax = max(vertex.y() for vertex in real_vertices)
 
         self._vertices = real_vertices
         self._current_vertices = [vertex.clone() for vertex in real_vertices]
@@ -6380,11 +6538,7 @@ class CustomPolygon(CustomRenderable):
         if angle_diff == 0:
             return
 
-        self._angle += angle_diff
-
-        if self._angle >= 360:
-            self._angle = self._angle % 360
-
+        self._angle = (self._angle + angle_diff) % 360
         self._update_coords()
 
     def rotation(self, angle: float = None) -> float:
@@ -6399,12 +6553,12 @@ class CustomPolygon(CustomRenderable):
             verify(angle, (float, int))
 
             if angle % 360 == self._angle % 360:
-                return self._angle
+                return self._angle % 360
 
             self._angle = angle
             self._update_coords()
 
-        return self._angle
+        return self._angle % 360
 
     def _center(self, move_to: Location = None, centroid: bool = False) -> Location:
         if not centroid:
@@ -6470,6 +6624,7 @@ class CustomPolygon(CustomRenderable):
                              self._visible)
         poly.transform(self.transform())
         poly.moveto(self.location())
+        poly.border_width(self.border_width())
 
         return poly
 
@@ -6528,7 +6683,7 @@ class CustomPolygon(CustomRenderable):
 
 
 class Rectangle(Renderable):
-    """Draw a rectangle from its top-left position, width, and height."""
+    """Draw a rectangle from an anchor and a signed width and height."""
 
     # Two constructor forms: (x, y) and (location). The dispatcher honors
     # default arguments, so each full signature also covers every shorter call
@@ -6543,7 +6698,7 @@ class Rectangle(Renderable):
         def __init__(self, *args, **kwargs) -> None: ...
 
     else:
-        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -6555,7 +6710,7 @@ class Rectangle(Renderable):
             self._shape = ((-10, 10), (10, 10), (10, -10), (-10, -10))
             super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
-        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, location: Location, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -6574,12 +6729,9 @@ class Rectangle(Renderable):
 class Oval(Renderable):
     """Draw an oval inside a bounding rectangle. Use equal dimensions for a circle."""
 
-    _default = ((10, 0), (9.51, 3.09), (8.09, 5.88),
-                (5.88, 8.09), (3.09, 9.51), (0, 10), (-3.09, 9.51),
-                (-5.88, 8.09), (-8.09, 5.88), (-9.51, 3.09), (-10, 0),
-                (-9.51, -3.09), (-8.09, -5.88), (-5.88, -8.09),
-                (-3.09, -9.51), (-0.00, -10.00), (3.09, -9.51),
-                (5.88, -8.09), (8.09, -5.88), (9.51, -3.09))
+    # Only the 20 possible automatic counts (20, 24, ..., 96) are cached.
+    # Per-object vertices are built from these immutable normalized points.
+    _automatic_outlines = {}
 
     # Two constructor forms: (x, y) and (location). The dispatcher honors
     # default arguments, so each full signature also covers every shorter call.
@@ -6593,22 +6745,16 @@ class Oval(Renderable):
         def __init__(self, *args, **kwargs) -> None: ...
 
     else:
-        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
                      fill: bool = True,
                      rotation: float = 0,
                      visible: bool = True):
-            self._width = width
-            self._height = height
-            self._custom_wedges = False
-
-            vertices = self._convert_vertices()
-            self._shape = vertices
             super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
-        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, location: Location, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -6618,60 +6764,55 @@ class Oval(Renderable):
             x = location.x()
             y = location.y()
 
-            self._width = width
-            self._height = height
-            self._custom_wedges = False
-
-            vertices = self._convert_vertices()
-            self._shape = vertices
             super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
-    def width(self, width: float = None) -> float:
-        """
-        Get or set the width of the object.
+    def _setup(self):
+        self._custom_wedges = False
+        self._shape = self._automatic_outline()
+        super()._setup()
 
-        :param width: the width to set to in pixels, if any
-        :return: the width of the object
-        """
+    def _automatic_outline(self):
+        # Square-root growth keeps the maximum chord error roughly constant.
+        # Round up per quadrant so every axis endpoint is a vertex.
+        diameter = max(abs(self._width), abs(self._height))
+        count = 20 if diameter <= 300 else min(96, 4 * math.ceil(5 * math.sqrt(diameter / 300)))
+        if count not in self._automatic_outlines:
+            self._automatic_outlines[count] = self._generate_vertices(
+                _NORMALIZED_SHAPE_SIZE / 2, wedges=count
+            )
+        return self._automatic_outlines[count]
 
-        if width is not None:
-            verify(width, (float, int))
-            self._width = width
-            self._update_coords()
-
-        return self._width
-
-    def height(self, height: float = None) -> float:
-        """
-        Get or set the height of the object.
-
-        :param height: the width to set to in pixels, if any
-        :return: the height of the object
-        """
-
-        if height is not None:
-            verify(height, (float, int))
-            self._height = height
-            self._update_coords()
-
-        return self._height
+    def _update_coords(self):
+        if not self._custom_wedges:
+            self._shape = self._automatic_outline()
+        super()._update_coords()
 
     def wedges(self, wedges: int = None) -> int:
         """Get the number of oval segments or set it to an integer of at least 20.
 
-        Setting the count draws the oval as a polygon with that many edges.
+        Automatic counts range from 20 to 96 and follow the longer absolute
+        dimension as the oval is resized. Setting a count draws a polygon
+        with exactly that many edges, even above 96 or after resizing.
         """
         if wedges is not None:
             verify(wedges, int)
             if wedges < 20:
                 raise InvalidArgumentError('Oval(): wedges must be at least 20.')
             self._shape = self._generate_vertices(_NORMALIZED_SHAPE_SIZE / 2, wedges=wedges)
-            self._wedges = wedges
             self._custom_wedges = True
             self._bounds_sig = None
             self._update_coords()
 
-        return self._wedges
+        return len(self._shape)
+
+    def clone(self) -> 'Oval':
+        """Copy the current outline, including the original or custom wedge count."""
+        clone = super().clone()
+        if self._custom_wedges:
+            clone._shape = self._shape
+            clone._custom_wedges = True
+            clone._update_coords()
+        return clone
 
     def slices(self) -> list:
         """
@@ -6699,16 +6840,6 @@ class Oval(Renderable):
             slices.append(slc)
         return slices
 
-    def _convert_vertices(self):
-        radius = ((self._width + self._height) / 2) / 2
-        angle = 18 if radius <= 150 else (radius * 9) / 300
-        shape_vertices = self._generate_vertices(_NORMALIZED_SHAPE_SIZE / 2, angle)
-
-        # Report the wedge count actually generated (size-dependent), not a fixed default.
-        self._wedges = len(shape_vertices)
-
-        return shape_vertices
-
     def _render_node(self):
         return EllipseNode(
             self._render_id,
@@ -6730,7 +6861,7 @@ class Oval(Renderable):
             angles = (math.tau * i / wedges for i in range(wedges))
         else:
             angles = (math.radians(i) for i in range(0, 360, int(angle)))
-        return [(radius * math.cos(a), radius * math.sin(a)) for a in angles]
+        return tuple((radius * math.cos(a), radius * math.sin(a)) for a in angles)
 
 
 class Triangle(Renderable):
@@ -6748,7 +6879,7 @@ class Triangle(Renderable):
         def __init__(self, *args, **kwargs) -> None: ...
 
     else:
-        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -6758,7 +6889,7 @@ class Triangle(Renderable):
             self._shape = ((10, -10), (0, 10), (-10, -10))
             super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
-        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, location: Location, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -6791,7 +6922,7 @@ class Polygon(Renderable):
         def __init__(self, *args, **kwargs) -> None: ...
 
     else:
-        @overload(Screen, int, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, int, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, num_sides: int, x: float, y: float, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -6811,7 +6942,7 @@ class Polygon(Renderable):
 
             super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
-        @overload(Screen, int, Location, (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, int, Location, (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, num_sides: int, location: Location, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -6860,7 +6991,11 @@ class Polygon(Renderable):
 
         :return a Polygon
         """
-        return Polygon(self._screen, self._num_sides, self.x(), self.y(), self.width(), self.height(), self.color(), self.border(), self.fill(), self.rotation(), self.visible())
+        clone = Polygon(self._screen, self._num_sides, self.x(), self.y(), self.width(), self.height(),
+                        self.color(), self.border(), self.fill(), rotation=self.rotation(),
+                        visible=self.visible())
+        clone.border_width(self.border_width())
+        return clone
 
 
 class Image(Renderable):
@@ -6888,7 +7023,7 @@ class Image(Renderable):
         def __init__(self, *args, **kwargs) -> None: ...
 
     else:
-        @overload(Screen, str, (int, float), (int, float), (int, float), (int, float), Color, Color, int, bool)
+        @overload(Screen, str, (int, float), (int, float), (int, float), (int, float), Color, Color, (int, float), bool)
         def __init__(self, screen: Screen, image: str, x: float = 0, y: float = 0,
                      width: float = None,
                      height: float = None,
@@ -6898,7 +7033,7 @@ class Image(Renderable):
                      visible: bool = True):
             self._init_image(screen, image, x, y, width, height, color, border, rotation, visible)
 
-        @overload(Screen, str, Location, (int, float), (int, float), Color, Color, int, bool)
+        @overload(Screen, str, Location, (int, float), (int, float), Color, Color, (int, float), bool)
         def __init__(self, screen: Screen, image: str, location: Location,
                      width: float = None,
                      height: float = None,
@@ -6910,9 +7045,10 @@ class Image(Renderable):
                              width, height, color, border, rotation, visible)
 
     def _init_image(self, screen, image, x, y, width, height, color, border, rotation, visible):
+        verify(color, (Color, None), border, (Color, None), rotation, (float, int), visible, bool)
         self._image_name = image
 
-        self._width, self._height = screen._backend.measure_image(image)
+        self._width, self._height = screen._call_backend('measure_image', image)
 
         if width is not None:
             verify(width, (float, int))
@@ -6920,9 +7056,11 @@ class Image(Renderable):
             verify(height, (float, int))
 
         if width is not None and height is None:
-            height = self._height * width / self._width
+            if self._width:
+                height = self._height * width / self._width
         elif height is not None and width is None:
-            width = self._width * height / self._height
+            if self._height:
+                width = self._width * height / self._height
 
         if width is not None:
             self._width = width
@@ -7168,7 +7306,7 @@ class Image(Renderable):
 
         location = Location(self._center())
         if len(args) != 0:
-            if type(args[0]) is Location or type(args[0]) is tuple:
+            if len(args) == 1 and (type(args[0]) is Location or type(args[0]) is tuple):
                 location.moveto(args[0])
             elif type(args[0]) == float or type(args[0]) is int:
                 if len(args) != 2:
@@ -7242,12 +7380,9 @@ class Image(Renderable):
 
     def vertices(self) -> list:
         """
-        Return the four transformed image corners clockwise.
-
-        At zero rotation the order is top-left, top-right, bottom-right,
-        bottom-left. With rotation, the same corner identities remain in that
-        order; the first point is not necessarily the top-leftmost point on
-        the screen.
+        Return the four transformed image corners. Before rotation they
+        follow the anchor, the width offset, both offsets, and the height
+        offset. Negative dimensions reflect the corresponding axis.
 
         :return: a list of Locations representing the vertices
         """
@@ -7322,7 +7457,7 @@ class Image(Renderable):
         :return: None
         """
 
-        self._frames = self._screen._backend.image_frames(self._image_name)
+        self._frames = self._screen._call_backend('image_frames', self._image_name)
         self._frame = 0
         self._invalidate_render()
 
@@ -7348,14 +7483,21 @@ class Image(Renderable):
         self.update(True)
 
     def frame(self, frame: int = None) -> int:
-        """
-        Set the current frame.
+        """Read the current frame or select one after calling :meth:`load`.
 
-        :param frame: the frame-index to set to
-        :return: the current frame
+        :param frame: an integer from zero through the loaded frame count minus one
+        :return: the current frame index, or -1 before loading
+        :raises PydrawError: if a frame is selected before loading
+        :raises InvalidArgumentError: if the index is invalid
         """
 
         if frame is not None:
+            if self._frames <= 0:
+                raise PydrawError('Image.frame(): call load() before selecting a frame.')
+            if type(frame) is not int or not 0 <= frame < self._frames:
+                raise InvalidArgumentError(
+                    f'Image.frame(): expected an integer from 0 to {self._frames - 1}, received {frame!r}.'
+                )
             self._frame = frame
             self.update(True)
 
@@ -7374,14 +7516,16 @@ class Image(Renderable):
         return self._frames
 
     def clone(self) -> 'Image':
-        constructor = type(self)
-        clone = constructor(self._screen, self._image_name, self.x(), self.y(), self.width(), self.height(),
-                            self.color(), self.border(), self.rotation(), self.visible())
+        """Copy the image's appearance and current frame. The copies advance independently."""
+        clone = type(self)(self._screen, self._image_name, self.x(), self.y(), self.width(), self.height(),
+                           self.color(), self.border(), rotation=self.rotation(), visible=self.visible())
+        clone._border_width = self._border_width
+        clone._mask = self._mask
+        clone._smooth = self._smooth
         clone._flip_x = self._flip_x
         clone._flip_y = self._flip_y
-        if clone._flip_x or clone._flip_y:
-            clone._invalidate_render()
-
+        clone._frames = self._frames
+        clone._frame = self._frame
         return clone
 
     def _update_coords(self):
@@ -7468,6 +7612,12 @@ class Text(CustomRenderable):
                align, str, bold, bool, italic, bool, underline, bool, strikethrough, bool, rotation, (float, int),
                visible, bool)
 
+        Color._require_solid(color, 'Text()')
+        if align.lower() not in self._aligns:
+            raise InvalidArgumentError(
+                f"Text(): expected align 'left', 'center', or 'right'; received {align!r}."
+            )
+        self._align = align.lower()
         true_width, true_height = self._calculate_transform()
         self._width = true_width
         self._height = true_height * (self._text.count('\n') + 1)
@@ -7611,7 +7761,7 @@ class Text(CustomRenderable):
         """
 
         if color is not None:
-            verify(color, Color)
+            Color._require_solid(color, 'Text.color()')
 
             if self._color == color:
                 return self._color
@@ -7664,7 +7814,7 @@ class Text(CustomRenderable):
         if align is not None:
             verify(align, str)
             if align.lower() not in self._aligns:
-                raise PydrawError(
+                raise InvalidArgumentError(
                     f"Text#align(): expected 'left', 'center', or 'right'; received '{align}'."
                 )
 
@@ -7750,14 +7900,14 @@ class Text(CustomRenderable):
             self._angle = rotation
             self._invalidate_render()
 
-        return self._angle
+        return self._angle % 360
 
     def rotate(self, angle_diff: float = 0) -> None:
         """
         Rotate the angle of the text by a difference, in degrees
 
         :param angle_diff: the angle difference to rotate by
-        :return: Nonea
+        :return: None
         """
 
         verify(angle_diff, (float, int))
@@ -7804,7 +7954,7 @@ class Text(CustomRenderable):
 
         location = Location(self._center())
         if len(args) != 0:
-            if type(args[0]) is Location or type(args[0]) is tuple:
+            if len(args) == 1 and (type(args[0]) is Location or type(args[0]) is tuple):
                 location.moveto(args[0])
             elif type(args[0]) == float or type(args[0]) is int:
                 if len(args) != 2:
@@ -7948,7 +8098,8 @@ class Text(CustomRenderable):
         self._update_coords()
 
     def _calculate_transform(self):
-        return self._screen._backend.measure_text(
+        return self._screen._call_backend(
+            'measure_text',
             self._text,
             self._font,
             self._size,
@@ -7996,7 +8147,6 @@ class Line(Object):
                     verify(arg, int)
                     thickness = arg
                 elif count == 2:
-                    verify(arg, (int, tuple))
                     dashes = arg
                 elif count == 3:
                     verify(arg, bool)
@@ -8008,10 +8158,10 @@ class Line(Object):
         self._dashes = dashes
         self._visible = visible
 
-        verify(color, Color, thickness, int, dashes, (int, tuple), visible, bool)
-
-        if dashes is not None and type(dashes) is not tuple:
-            self._dashes = (dashes, dashes)
+        Color._require_solid(color, 'Line()')
+        verify(thickness, int, visible, bool)
+        if dashes is not None:
+            self._validate_dashes(dashes, 'Line()')
 
         # Register only after both endpoints and all style arguments validate.
         super().__init__(screen)
@@ -8089,7 +8239,9 @@ class Line(Object):
             elif len(args) == 2 and all(type(arg) is float or type(arg) is int for arg in args):
                 self._pos1 = Location(args[0], args[1])
             else:
-                raise TypeError('Incorrect Argumentation: Requires either a location, tuple, or two numbers.')
+                raise InvalidArgumentError(
+                    'Line#pos1(): expected a Location, (x, y) tuple, or two numbers.'
+                )
 
             self._update_angle()
             self._invalidate_render()
@@ -8118,7 +8270,9 @@ class Line(Object):
             elif len(args) == 2 and all(type(arg) is float or type(arg) is int for arg in args):
                 self._pos2 = Location(args[0], args[1])
             else:
-                raise TypeError('Incorrect Argumentation: Requires either a location, tuple, or two numbers.')
+                raise InvalidArgumentError(
+                    'Line#pos2(): expected a Location, (x, y) tuple, or two numbers.'
+                )
 
             self._update_angle()
             self._invalidate_render()
@@ -8216,7 +8370,7 @@ class Line(Object):
         elif not args and kwargs:
             first, second = self._pos1.clone(), self._pos2.clone()
         else:
-            raise TypeError('Line#moveto(): expected two points or four coordinates.')
+            raise InvalidArgumentError('Line#moveto(): expected two points or four coordinates.')
 
         for key, value in kwargs.items():
             key = key.lower()
@@ -8315,6 +8469,10 @@ class Line(Object):
         """
 
         if angle is not None:
+            if type(angle) not in (int, float):
+                raise InvalidArgumentError(
+                    f'Line#rotation(): expected a number, received {angle!r}.'
+                )
             self.rotate(angle - self._angle)
 
         return self._angle
@@ -8328,7 +8486,11 @@ class Line(Object):
         :return: the new angle
         """
 
-        if point not in (1, 2):
+        if type(angle_diff) not in (int, float):
+            raise InvalidArgumentError(
+                f'Line#rotate(): expected a number for angle_diff, received {angle_diff!r}.'
+            )
+        if type(point) is not int or point not in (1, 2):
             raise InvalidArgumentError('Line#rotate(): point must be 1 or 2.')
 
         origin = self._pos1 if point == 1 else self._pos2
@@ -8408,7 +8570,7 @@ class Line(Object):
         """
 
         if color is not None:
-            verify(color, Color)
+            Color._require_solid(color, 'Line.color()')
 
             if self._color == color:
                 return self._color
@@ -8433,12 +8595,23 @@ class Line(Object):
 
         return self._thickness
 
+    @staticmethod
+    def _validate_dashes(pattern, method):
+        # Tk represents each dash and gap as an unsigned, nonzero byte.
+        lengths = pattern if type(pattern) is tuple else (pattern,)
+        if not lengths or any(type(length) is not int or not 1 <= length <= 255 for length in lengths):
+            raise InvalidArgumentError(
+                f'{method}: dash and gap lengths must be integers from 1 to 255 pixels. '
+                f'Received {pattern!r}.'
+            )
+
     def dashes(self, dashes: Union[int, tuple] = None) -> Union[int, tuple]:
         """
         Get or set the line's dash pattern.
 
         An integer is a symmetric dash-and-gap length; an ``(on, off)`` tuple
-        supplies the dash and gap lengths in pixels. When no pattern has been configured, the
+        supplies the dash and gap lengths in pixels. Each length must be an
+        integer from 1 through 255. When no pattern has been configured, the
         getter returns ``None`` and the line is solid. The backend may choose
         the closest supported pattern.
 
@@ -8451,12 +8624,7 @@ class Line(Object):
         """
 
         if dashes is not None:
-            verify(dashes, (int, tuple))
-
-            if type(dashes) == tuple:
-                for dash in dashes:
-                    verify(dash, int)
-
+            self._validate_dashes(dashes, 'Line.dashes()')
             self._dashes = dashes
             self._invalidate_render()
 
@@ -8503,7 +8671,8 @@ class Line(Object):
     def intersects(self, obj) -> bool:
         """
         Check if a line intersects with another line, Renderable, or sequence
-        of ``Location`` vertices.
+        of ``Location`` vertices. Touching an edge or lying entirely inside
+        a shape counts as an intersection, even when its fill is off.
 
         :param obj: Line, Renderable, or list/tuple containing Locations
         :return: Whether the line intersects with the object
@@ -8618,7 +8787,7 @@ class Line(Object):
         self._check()
         self._invalidate_render()
 
-from typing import Optional, Tuple, overload as _overload
+from typing import Optional, Tuple, Union, overload as _overload
 from weakref import WeakSet
 
 # from pydraw import Object, Renderable, verify
@@ -8627,6 +8796,53 @@ from weakref import WeakSet
 # from pydraw.errors import *
 
 import math
+
+
+# Repeated fractional moves can round vertex positions and accumulated offsets
+# differently. Allow a tiny gap in pixel-space bounds only, never in the final
+# shape test.
+_BOUNDS_MARGIN = 1e-7
+
+
+def _collision_box(shape):
+    origin, width, height = shape.bounds()
+    return origin._x, origin._y, origin._x + width, origin._y + height, shape
+
+
+class _CollisionNode:
+    """A balanced bounding volume hierarchy over distinct renderable children."""
+
+    __slots__ = ('x1', 'y1', 'x2', 'y2', 'count', 'shape', 'left', 'right')
+
+    def __init__(self, boxes):
+        self.count = len(boxes)
+        if self.count == 1:
+            self.x1, self.y1, self.x2, self.y2, self.shape = boxes[0]
+            return
+
+        self.x1 = min(box[0] for box in boxes)
+        self.y1 = min(box[1] for box in boxes)
+        self.x2 = max(box[2] for box in boxes)
+        self.y2 = max(box[3] for box in boxes)
+        # Split at the median center along the longer axis, even for tied centers.
+        axis = 0 if self.x2 - self.x1 >= self.y2 - self.y1 else 1
+        boxes.sort(key=lambda box: box[axis] + box[axis + 2])
+        mid = self.count // 2
+        self.left = _CollisionNode(boxes[:mid])
+        self.right = _CollisionNode(boxes[mid:])
+
+    def overlaps(self, other, dx, dy):
+        # Translate the other tree into this tree's coordinate space. Equality
+        # at an edge must reach the exact test because touching counts.
+        if (self.x2 < other.x1 + dx - _BOUNDS_MARGIN or self.x1 > other.x2 + dx + _BOUNDS_MARGIN or
+                self.y2 < other.y1 + dy - _BOUNDS_MARGIN or self.y1 > other.y2 + dy + _BOUNDS_MARGIN):
+            return False
+        if self.count == other.count == 1:
+            return self.shape.overlaps(other.shape)
+        # Descend the larger subtree first. Stop at the first real collision.
+        if self.count >= other.count:
+            return self.left.overlaps(other, dx, dy) or self.right.overlaps(other, dx, dy)
+        return self.overlaps(other.left, dx, dy) or self.overlaps(other.right, dx, dy)
 
 
 class CompoundObject(Object):
@@ -8667,6 +8883,7 @@ class CompoundObject(Object):
         self._location, self._end = self._calculate_bounds()
 
         self._bounds_dirty = False
+        self._collision_tree = None
         self._angle = 0
         self._parents = WeakSet()
         for child in self._objects.values():
@@ -8701,6 +8918,8 @@ class CompoundObject(Object):
 
         self._ensure_bounds()
         if x is not None:
+            if type(x) not in (int, float):
+                raise InvalidArgumentError(f'CompoundObject#x(): expected a number, received {x!r}.')
             dx = x - self._location.x()
             self.move(dx=dx)
 
@@ -8716,6 +8935,8 @@ class CompoundObject(Object):
 
         self._ensure_bounds()
         if y is not None:
+            if type(y) not in (int, float):
+                raise InvalidArgumentError(f'CompoundObject#y(): expected a number, received {y!r}.')
             dy = y - self._location.y()
             self.move(dy=dy)
 
@@ -8845,7 +9066,7 @@ class CompoundObject(Object):
         :return: None
         """
 
-        verify(angle_diff, (float, int), pivot, Location)
+        verify(angle_diff, (float, int), pivot, (Location, None))
 
         if angle_diff == 0:
             return
@@ -8909,6 +9130,8 @@ class CompoundObject(Object):
         """
 
         if angle is not None:
+            if type(angle) not in (int, float):
+                raise InvalidArgumentError(f'CompoundObject#rotation(): expected a number, received {angle!r}.')
             self.rotate(angle - self._angle)
 
         return self._angle
@@ -8960,41 +9183,78 @@ class CompoundObject(Object):
         return any(obj.contains(point) for obj in self._leaf_objects()
                    if isinstance(obj, Renderable))
 
-    def overlaps(self, other: 'Renderable') -> bool:
+    def overlaps(self, other: 'Union[Renderable, CompoundObject]') -> bool:
+        """Test whether any renderable child touches or overlaps a shape or group.
+
+        Nested groups include each shape once. Hidden shapes still count.
+        Lines and empty space between children do not.
         """
-        Returns if this compound object is overlapping with the passed object.
+        if isinstance(other, CompoundObject):
+            other._ensure_bounds()
+            if not other._has_geometry:
+                return False
+            x1, y1 = other._location
+            x2, y2 = other._end
+        elif isinstance(other, Renderable):
+            box = _collision_box(other)
+            x1, y1, x2, y2, _ = box
+        else:
+            raise InvalidArgumentError(
+                f'CompoundObject.overlaps(): expected a Renderable or CompoundObject, received {type(other).__name__}.'
+            )
 
-        :param other: another Renderable instance.
-        :return: true if they are overlapping, false if not.
-        """
+        # Most groups never get close enough to need a spatial index.
+        self._ensure_bounds()
+        if (not self._has_geometry or self._end._x < x1 - _BOUNDS_MARGIN or
+                self._location._x > x2 + _BOUNDS_MARGIN or self._end._y < y1 - _BOUNDS_MARGIN or
+                self._location._y > y2 + _BOUNDS_MARGIN):
+            return False
 
-        if not isinstance(other, Renderable):
-            raise TypeError('Passed non-renderable into Renderable#overlaps(), which takes only Renderables!')
+        tree = self._collision_index()
+        if tree is None:
+            return False
+        if isinstance(other, CompoundObject):
+            target = other._collision_index()
+            if target is None:
+                return False
+            dx, dy = other._collision_offset
+        else:
+            target = _CollisionNode([box])
+            dx = dy = 0
+        return tree.overlaps(target, dx - self._collision_offset[0], dy - self._collision_offset[1])
 
-        return any(obj.overlaps(other) for obj in self._leaf_objects()
-                   if isinstance(obj, Renderable))
+    def _collision_index(self):
+        if self._collision_tree is None:
+            leaves, _ = self._transform_members()
+            boxes = [_collision_box(obj) for obj in leaves if isinstance(obj, Renderable)]
+            if boxes:
+                self._collision_tree = _CollisionNode(boxes)
+                self._collision_offset = (0, 0)
+        return self._collision_tree
 
     def front(self) -> None:
-        """
-        Brings the compound object to the front of the Screen
-        (Imagine moving forward on the Z axis)
-
-        :return: None
-        """
-
-        for obj in self._objects.values():
-            obj.front()
+        """Bring the group in front of other objects, preserving its current stacking order."""
+        leaves, _ = self._transform_members()
+        groups = {}
+        for obj in leaves:
+            if type(obj).front is Object.front:
+                groups.setdefault(obj._screen, []).append(obj._render_id)
+            else:
+                obj.front()
+        for screen, render_ids in groups.items():
+            screen._render_queue.front_group(render_ids)
 
     def back(self) -> None:
-        """
-        Brings the compound object to the back of the Screen
-        (Imagine moving backward on the Z axis)
-
-        :return: None
-        """
-
-        for obj in self._objects.values():
-            obj.back()
+        """Send the group behind other objects, preserving its current stacking order."""
+        leaves, _ = self._transform_members()
+        groups = {}
+        for obj in leaves:
+            if type(obj).back is Object.back:
+                groups.setdefault(obj._screen, []).append(obj._render_id)
+            else:
+                obj.back()
+        for screen, render_ids in groups.items():
+            screen._render_queue.back_group(render_ids)
 
     def add(self, obj: Object, name=None) -> None:
         """
@@ -9084,6 +9344,7 @@ class CompoundObject(Object):
     def update(self):
         """Recalculate the bounding box. Child edits refresh bounds automatically on the next read."""
         self._location, self._end = self._calculate_bounds()
+        self._collision_tree = None
         self._bounds_dirty = False
         self._invalidate_compounds()
 
@@ -9149,6 +9410,10 @@ class CompoundObject(Object):
         compounds[id(self)] = self
 
     def _shift_bounds(self, dx, dy):
+        # Translation preserves relative positions, so reuse the whole tree.
+        if self._collision_tree is not None:
+            x, y = self._collision_offset
+            self._collision_offset = (x + dx, y + dy)
         self._location._x += dx
         self._location._y += dy
         self._end._x += dx

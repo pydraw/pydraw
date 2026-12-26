@@ -787,12 +787,28 @@ def source(func):
     return s
 
 
+class _BoundMethodDispatcher(object):
+    """Per-instance bound view of a MethodDispatcher without mutating descriptor state."""
+    __slots__ = ('_dispatcher', 'obj', 'cls')
+
+    def __init__(self, dispatcher, obj, cls):
+        self._dispatcher = dispatcher
+        self.obj = obj
+        self.cls = cls
+
+    def __call__(self, *args, **kwargs):
+        return self._dispatcher(self.obj, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._dispatcher, name)
+
+
 class MethodDispatcher(Dispatcher):
     """ Dispatch methods based on type signature
     See Also:
         Dispatcher
     """
-    __slots__ = ('obj', 'cls')
+    __slots__ = ()
 
     @classmethod
     def get_func_params(cls, func):
@@ -801,17 +817,21 @@ class MethodDispatcher(Dispatcher):
             return itl.islice(sig.parameters.values(), 1, None)
 
     def __get__(self, instance, owner):
-        self.obj = instance
-        self.cls = owner
-        return self
+        if instance is None:
+            return self
+        return _BoundMethodDispatcher(self, instance, owner)
 
-    def __call__(self, *args, **kwargs):
-        types = tuple([type(arg) for arg in args])
-        func = self.dispatch(*types)
-        if not func:
-            raise NotImplementedError('Could not find signature for %s: <%s>' %
-                                      (self.name, str_signature(types)))
-        return func(self.obj, *args, **kwargs)
+    def __call__(self, instance, *args, **kwargs):
+        types = tuple(type(arg) for arg in args)
+        try:
+            func = self._cache[types]
+        except KeyError:
+            func = self.dispatch(*types)
+            if not func:
+                raise NotImplementedError('Could not find signature for %s: <%s>' %
+                                          (self.name, str_signature(types)))
+            self._cache[types] = func
+        return func(instance, *args, **kwargs)
 
 
 def str_signature(sig):

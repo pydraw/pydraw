@@ -26,6 +26,10 @@ class ScreenBackend(metaclass=ABCMeta):
     lifecycle boundary is intentionally independent of any one platform.
     """
 
+    # A close may arrive inside a frame or a nested dialog event loop.
+    # Backends that never close asynchronously need no extra implementation.
+    closed = False
+
     @abstractmethod
     def poll_events(self) -> Iterable:
         """Return pending normalized ``InputEvent`` values without blocking."""
@@ -60,13 +64,13 @@ class ScreenBackend(metaclass=ABCMeta):
         raise NotImplementedError
 
     @abstractmethod
-    def set_background_image(self, source: str) -> None:
-        """Apply a platform background image."""
+    def set_background_image(self, source: Optional[str]) -> None:
+        """Apply a background image, or remove the current image when passed None."""
         raise NotImplementedError
 
     @abstractmethod
     def canvas_size(self):
-        """Return the drawable width and height."""
+        """Return the drawable width and height, using the last known size after closure."""
         raise NotImplementedError
 
     @abstractmethod
@@ -145,7 +149,7 @@ class RuntimeAlreadyConfiguredError(RuntimeError):
 
 
 class BackendTerminated(RuntimeError):
-    """Raised when a backend can no longer process frames or events."""
+    """Signal confirmed window closure. Live rendering failures must propagate separately."""
 
 
 _runtime = None

@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from pydraw import Location, Rectangle, Screen
-from pydraw.errors import PydrawError
+from pydraw.errors import InvalidArgumentError, PydrawError
 
 
 class InputCompatibilityTest(unittest.TestCase):
@@ -244,6 +244,75 @@ class InputCompatibilityTest(unittest.TestCase):
         item = self.screen._backend.item_for(rectangle._render_id)
         coordinates = self.screen._backend.canvas.coords(item)
         self.assertEqual(coordinates[:2], [90.0, 65.0])
+
+    def test_listen_discovers_top_level_handlers_in_exec(self):
+        namespace = {'screen': self.screen, 'received': []}
+        exec("""
+def mouseDown(location, button):
+    received.append((location, button))
+def keydown(key):
+    received.append(str(key))
+mouseup = 123
+screen.listen()
+""", namespace)
+        self.assertEqual(set(self.screen.registry), {'mousedown', 'keydown'})
+        self.screen._mousedown(2, Location(4, 5))
+        self.screen._keydown('Left')
+        self.assertEqual(namespace['received'], [(Location(4, 5), 2), 'left'])
+
+    def test_listen_finds_exec_handlers_with_separate_locals(self):
+        received = []
+        exec('def mouseup(): received.append(1)\nscreen.listen()',
+             {'screen': self.screen, 'received': received}, {})
+        self.screen._mouseup(1, Location(4, 5))
+        self.assertEqual(received, [1])
+
+    def test_pointer_signatures(self):
+        received = []
+        point = Location(10, 20)
+
+        def no_args():
+            received.append(())
+
+        def variadic(*args):
+            received.append(args)
+
+        def keyword_button(location, *, button):
+            received.append((location, button))
+
+        for kind in ('mousedown', 'mouseup', 'mousedrag'):
+            for handler, expected in ((no_args, ()), (variadic, (point, 3)),
+                                      (received.append, point), (keyword_button, (point, 3))):
+                with self.subTest(kind=kind, handler=handler):
+                    received.clear()
+                    self.screen.registry[kind] = handler
+                    getattr(self.screen, '_' + kind)(3, point)
+                    self.assertEqual(received, [expected])
+                    self.assertEqual(self.screen.mouse(), point)
+
+    def test_unsupported_pointer_signature_names_the_handler(self):
+        def invalid(location, button, extra):
+            self.fail('An invalid callback should not run')
+
+        for kind in ('mousedown', 'mouseup', 'mousedrag'):
+            self.screen.registry[kind] = invalid
+            with self.assertRaises(InvalidArgumentError) as error:
+                getattr(self.screen, '_' + kind)(1, Location(5, 6))
+            self.assertIn(f'{kind}(location, button)', str(error.exception))
+
+    def test_pointer_handler_type_error_is_not_retried_or_wrapped(self):
+        calls = []
+        error = TypeError('inside the handler')
+
+        def mousedown(*args):
+            calls.append(args)
+            raise error
+
+        self.screen.registry['mousedown'] = mousedown
+        with self.assertRaises(TypeError) as caught:
+            self.screen._mousedown(1, Location(4, 5))
+        self.assertIs(caught.exception, error)
+        self.assertEqual(calls, [(Location(4, 5), 1)])
 
     def test_deprecated_pointer_signature_remains_supported(self):
         received = []

@@ -253,6 +253,28 @@ class ConstructorTest(unittest.TestCase):
         # A bogus argument type finds no matching signature.
         self.assertRaises(NotImplementedError, Rectangle, self.screen, 'x', 'y', 50, 50)
 
+    def test_positional_float_rotation_is_accepted_by_all_shapes(self):
+        for Shape in SIMPLE_SHAPES:
+            obj = Shape(self.screen, 10, 20, 50, 60, Color('blue'), Color('green'), True, 12.5, False)
+            self.assertEqual(obj.rotation(), 12.5)
+            obj = Shape(self.screen, Location(10, 20), 50, 60, Color('blue'), Color('green'), True, 12.5, False)
+            self.assertEqual(obj.rotation(), 12.5)
+
+        poly = Polygon(self.screen, 5, 10, 20, 50, 60, Color('blue'), Color('green'), True, 12.5, False)
+        self.assertEqual(poly.rotation(), 12.5)
+        poly = Polygon(self.screen, 5, Location(10, 20), 50, 60, Color('blue'), Color('green'), True, 12.5, False)
+        self.assertEqual(poly.rotation(), 12.5)
+
+    def test_invalid_keyword_style_arguments_fail_before_registration(self):
+        before = self.screen.objects()
+        for kwargs in (dict(color='red'), dict(color=None), dict(border='blue'),
+                       dict(fill='yes'), dict(fill=None), dict(rotation='90'),
+                       dict(rotation=None), dict(visible='no'), dict(visible=None)):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(InvalidArgumentError):
+                    Rectangle(self.screen, 10, 20, 50, 60, **kwargs)
+                self.assertEqual(self.screen.objects(), before)
+
 
 class MethodTest(unittest.TestCase):
     """Runs every Renderable method, in each of its valid call forms, across all shapes."""
@@ -602,6 +624,18 @@ class CustomPolygonTest(unittest.TestCase):
 
     def test_too_few_vertices(self):
         self.assertRaises(InvalidArgumentError, CustomPolygon, self.screen, [(0, 0), (1, 1)])
+
+    def test_malformed_vertices_and_invalid_style_fail_before_registration(self):
+        before = self.screen.objects()
+        for vertices in (None, 42, [(1,), (2, 3), (4, 5)], [(1, 2, 3), (2, 3), (4, 5)],
+                         ['bad', (2, 3), (4, 5)]):
+            with self.subTest(vertices=vertices):
+                with self.assertRaises(InvalidArgumentError):
+                    CustomPolygon(self.screen, vertices)
+                self.assertEqual(self.screen.objects(), before)
+        with self.assertRaises(InvalidArgumentError):
+            CustomPolygon(self.screen, list(self.SQUARE), color='red')
+        self.assertEqual(self.screen.objects(), before)
 
     def test_move_forms(self):
         p = self.make()

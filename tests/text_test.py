@@ -53,6 +53,18 @@ class TextConstructorTest(unittest.TestCase):
         self.assertEqual(text.rotation(), 15)
         self.assertFalse(text.visible())
 
+    def test_constructor_validates_and_normalizes_align_before_registration(self):
+        text = Text(self.screen, 'hi', 0, 0, align='CENTER')
+        self.assertEqual(text.align(), 'center')
+        self.screen.update()
+
+        before = self.screen.objects()
+        for bad in ('sideways', '', None):
+            with self.subTest(align=bad):
+                with self.assertRaises(InvalidArgumentError):
+                    Text(self.screen, 'hi', 0, 0, align=bad)
+                self.assertEqual(self.screen.objects(), before)
+
 
 class TextMethodTest(unittest.TestCase):
 
@@ -124,7 +136,7 @@ class TextMethodTest(unittest.TestCase):
     def test_align_valid_and_invalid(self):
         self.text.align('right')
         self.assertEqual(self.text.align(), 'right')
-        self.assertRaises(PydrawError, self.text.align, 'sideways')
+        self.assertRaises(InvalidArgumentError, self.text.align, 'sideways')
 
     def test_style_toggles(self):
         for setter, getter in (('bold', self.text.bold), ('italic', self.text.italic),

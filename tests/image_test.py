@@ -94,6 +94,20 @@ class ImageConstructorTest(unittest.TestCase):
         self.assertEqual(img.width(), 70)
         self.assertEqual(img.height(), 30)
 
+    def test_positional_float_rotation_and_invalid_keyword_validation(self):
+        img = Image(self.screen, PNG, 10, 20, 60, 40, Color('magenta'), Color('green'), 12.5, False)
+        self.assertEqual(img.rotation(), 12.5)
+        img = Image(self.screen, PNG, Location(10, 20), 60, 40, Color('magenta'), Color('green'), 12.5, False)
+        self.assertEqual(img.rotation(), 12.5)
+
+        before = self.screen.objects()
+        for kwargs in (dict(color='red'), dict(border='blue'), dict(rotation='90'),
+                       dict(rotation=None), dict(visible='no'), dict(visible=None)):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(InvalidArgumentError):
+                    Image(self.screen, PNG, 10, 20, 60, 40, **kwargs)
+                self.assertEqual(self.screen.objects(), before)
+
     def test_natural_size(self):
         # Omitting width/height falls back to the image's own dimensions.
         img = Image(self.screen, PNG)
@@ -273,6 +287,48 @@ class ImagePILMethodTest(unittest.TestCase):
         self.screen.clear()
         self.img = Image(self.screen, PNG, 100, 100, 50, 50)
 
+    def test_signed_image_matches_explicit_flips_about_the_same_center(self):
+        from PIL import ImageTk
+
+        backend = self.screen._backend
+
+        def pixels(image):
+            return ImageTk.getimage(backend.image_refs[image._render_id]).tobytes()
+
+        for w, h in ((-80, 60), (80, -60), (-80, -60)):
+            with self.subTest(width=w, height=h):
+                image = Image(self.screen, PNG, 150, 130, w, h)
+                expected = Image(self.screen, PNG, 150 + min(0, w), 130 + min(0, h), 80, 60)
+                if w < 0:
+                    expected.flip('y')
+                if h < 0:
+                    expected.flip('x')
+                self.screen.update()
+                item = backend.item_for(image._render_id)
+                self.assertEqual(backend.canvas.coords(item), list(expected.center()))
+                self.assertEqual(pixels(image), pixels(expected))
+                image.flip('y')
+                expected.flip('y')
+                image.rotate(30)
+                expected.rotate(30)
+                self.screen.update()
+                self.assertEqual(pixels(image), pixels(expected))
+                self.assertEqual(image.transform(), (w, h, 30))
+
+    def test_image_can_resize_through_zero_without_losing_its_layer(self):
+        self.screen.update()
+        backend = self.screen._backend
+        item = backend.item_for(self.img._render_id)
+        self.img.width(0)
+        self.screen.update()
+        self.assertEqual(backend.canvas.itemcget(item, 'image'), '')
+        self.img.width(-50)
+        self.screen.update()
+        self.assertEqual(backend.item_for(self.img._render_id), item)
+        self.assertTrue(backend.canvas.itemcget(item, 'image'))
+        self.assertEqual(backend.canvas.coords(item), [75, 125])
+        self.assertTrue(self.img.contains(75, 125))
+
     def test_width_setter(self):
         self.img.width(80)
         self.assertEqual(self.img.width(), 80)
@@ -345,6 +401,33 @@ class ImagePILMethodTest(unittest.TestCase):
 
         self.assertTrue(clone._flip_x)
         self.assertTrue(clone._flip_y)
+
+    def test_animation_clone_preserves_appearance_and_advances_independently(self):
+        image = Image(self.screen, os.path.join(IMAGES, 'pacman.gif'), 0, 0, 60, 40)
+        image.load()
+        image.frame(1)
+        image.flip('x')
+        image.smooth(False)
+        image.color(Color('purple'), 211)
+        image.rotation(12.5)
+        image.border(Color('blue'))
+        clone = image.clone()
+        self.screen.update()
+        self.assertEqual(clone.frames(), image.frames())
+        self.assertEqual(clone.frame(), 1)
+        self.assertFalse(clone.smooth())
+        keys = self.screen._backend.image_keys
+        self.assertEqual(keys[clone._render_id], keys[image._render_id])
+        self.assertEqual(clone._render_node().tint_alpha, 211)
+
+        with self.assertRaises(InvalidArgumentError):
+            clone.frame(clone.frames())
+        self.screen.update()
+        self.assertEqual(clone.frame(), 1)
+        clone.next()
+        self.screen.update()
+        self.assertEqual(clone.frame(), 0)
+        self.assertEqual(image.frame(), 1)
 
     def test_combined_transform_presents_through_backend(self):
         self.img.transform((80, 40, 25))

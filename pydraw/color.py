@@ -21,68 +21,69 @@ class Color:
     def __init__(self, __r: int, __g: int, __b: int) -> None: ...
 
     def __init__(self, *args):
-        if len(args) == 0 or len(args) == 2 or len(args) > 3:
-            raise NameError('Invalid arguments passed to color!')
+        if len(args) not in (1, 3):
+            raise InvalidArgumentError(
+                'Color(): supply a color name, hex string, RGB tuple or three RGB channels.'
+            )
 
         self._name = None
         self._hex_value = None
 
-        # we should expect three arguments for RGB
-        if len(args) >= 3:
-            for arg in args:
-                if type(arg) is not int:
-                    raise NameError('Expected integer arguments, but found \'' + str(arg) + '\' instead.')
-
-            self._r = args[0]
-            self._g = args[1]
-            self._b = args[2]
-
-            self._mode = 0
-        elif len(args) == 1:
-            if type(args[0]) is tuple:
-                if len(args[0]) != 3:
+        if len(args) == 3 or type(args[0]) is tuple:
+            rgb = args if len(args) == 3 else args[0]
+            if len(rgb) != 3:
+                raise InvalidArgumentError(
+                    'Color(): RGB tuples must contain exactly three values (R, G, B).'
+                )
+            for channel in rgb:
+                if type(channel) is not int:
                     raise InvalidArgumentError(
-                        'Color(): RGB tuples must contain exactly three values (R, G, B).'
+                        f'Color(): expected an integer RGB channel, received {channel!r}.'
                     )
+                if not 0 <= channel <= 255:
+                    raise InvalidArgumentError(
+                        f'Color(): RGB values must be between 0 and 255. Received {rgb}.'
+                    )
+            self._r, self._g, self._b = rgb
+            self._mode = 0
+            return
 
-                for arg in args[0]:
-                    if type(arg) is not int:
-                        raise NameError('Expected integer arguments, but found \'' + str(arg) + '\' instead.')
+        value = args[0]
+        if type(value) is not str:
+            raise InvalidArgumentError(f'Color(): expected a string or RGB tuple, received {value!r}.')
 
-                self._r = args[0][0]
-                self._g = args[0][1]
-                self._b = args[0][2]
+        if value.startswith('#'):
+            digits = value[1:]
+            if len(digits) not in (3, 6) or any(c not in '0123456789abcdefABCDEF' for c in digits):
+                raise InvalidArgumentError(
+                    f"Color(): expected three or six hexadecimal digits after '#', received {value!r}."
+                )
+            if len(digits) == 3:
+                digits = ''.join(c * 2 for c in digits)
+            self._r, self._g, self._b = (int(digits[i:i + 2], 16) for i in (0, 2, 4))
+            self._hex_value = value
+            self._mode = 2
+            return
 
-                self._mode = 0
-                return  # done: don't fall through into name/hex string parsing
-            elif type(args[0]) is not str:
-                raise NameError('Expected string but instead found: ' + str(args[0]))
+        self._name = value
+        self._mode = 1
+        if value == '':
+            self._r, self._g, self._b = -1, -1, -1
+        else:
+            rgb = _COLOR_TABLE.get(value.strip().lower().replace(' ', ''))
+            if rgb is None:
+                raise InvalidArgumentError(f"Color(): unknown color name '{value}'.")
+            self._r, self._g, self._b = rgb
 
-            string = str(args[0])
-            if string.startswith('#'):
-                self._hex_value = string
-                self._mode = 2
-
-                rgb = self._rgb(self)
-                self._r = int(rgb[0])
-                self._g = int(rgb[1])
-                self._b = int(rgb[2])
-            else:
-                self._name = string
-                self._mode = 1
-
-                if self._name == '':
-                    self._r, self._g, self._b = -1, -1, -1
-                else:
-                    # Resolve named colors from a baked-in table
-                    rgb = _COLOR_TABLE.get(self._name.strip().lower().replace(' ', ''))
-                    if rgb is not None:
-                        self._r, self._g, self._b = rgb
-                    else:
-                        rgb = self._rgb(self)
-                        self._r = int(rgb[0] / 256)
-                        self._g = int(rgb[1] / 256)
-                        self._b = int(rgb[2] / 256)
+    @staticmethod
+    def _require_solid(color, method):
+        """Reject absent colors before they reach an RGB-only render property."""
+        if type(color) is not Color:
+            raise InvalidArgumentError(f'{method}: expected a Color, received {color!r}.')
+        if color == Color.NONE:
+            raise InvalidArgumentError(
+                f'{method}: choose a color such as Color("blue"). Color.NONE is unsupported here.'
+            )
 
     def __value__(self) -> Union[Tuple[int, int, int], str]:
         """
@@ -156,17 +157,7 @@ class Color:
         return Color(self.__value__())
 
     def __str__(self):
-        # The braces below hold three values, not one -- so this is a tuple, and a
-        # tuple prints its own brackets. Interpolate the numbers separately or the
-        # parentheses come out doubled: '((255, 0, 0))'.
-        if self._mode == 0:
-            string = f'({self._r}, {self._g}, {self._b})'
-        elif self._mode == 1:
-            string = self._name
-        else:
-            string = self._hex_value
-
-        return string
+        return str(self.__value__())
 
     def __eq__(self, other):
         if type(other) is not Color:
@@ -176,35 +167,6 @@ class Color:
 
     def __hash__(self):
         return hash(self.rgb())
-
-    @staticmethod
-    def _rgb(color) -> tuple:
-        """
-        Convert a color to an rgb tuple.
-
-        :param color: the color to convert
-        :return: a tuple representing RGB
-        """
-
-        if color.name() is not None:
-            raise PydrawError(f"Color(): unknown color name '{color.name()}'.")
-        elif color.hex() is not None:
-            hexval = color.hex().replace('#', '')
-
-            if len(hexval) != 6:
-                if len(hexval) == 3:
-                    hexval = ''.join([char * 2 for char in hexval])  # Optimized string manipulation.
-                else:
-                    raise InvalidArgumentError(
-                        "Color(): hex values must contain three or six characters "
-                        "(for example, '#FFF' or '#FFFFFF')."
-                    )
-
-            rgb = tuple(int(hexval[i:i + 2], 16) for i in (0, 2, 4))
-        else:
-            rgb = (color.red(), color.green(), color.blue())
-
-        return rgb
 
     @staticmethod
     def all():

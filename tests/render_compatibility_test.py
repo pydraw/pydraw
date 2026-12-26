@@ -10,8 +10,13 @@ screen, object, and input suites.
 """
 
 import gc
+import importlib.util
 import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 from pydraw import (
     Color,
@@ -24,15 +29,19 @@ from pydraw import (
     Oval,
     Pen,
     Polygon,
+    PydrawError,
     Rectangle,
     RoundedRectangle,
     Screen,
     Text,
     Triangle,
+    UnsupportedError,
 )
 
 
 PNG = os.path.join(os.path.dirname(__file__), '..', 'images', 'earth.png')
+GIF = os.path.join(os.path.dirname(PNG), 'pacman.gif')
+JPG = os.path.join(os.path.dirname(PNG), 'cool_barry.jpg')
 
 
 class RenderCompatibilityTest(unittest.TestCase):
@@ -126,6 +135,28 @@ class RenderCompatibilityTest(unittest.TestCase):
                     self._item_widget_coordinates(self._item_for(shape)),
                     self._flatten(shape.vertices()),
                 )
+
+    def test_signed_dimensions_match_canvas_and_hit_testing(self):
+        for kind in (Rectangle, Triangle, Oval, RoundedRectangle):
+            with self.subTest(kind=kind):
+                shape = kind(self.screen, 150, 130, -80, -60)
+                self.screen.update()
+                item = self._item_for(shape)
+                points = self._widget_canvas().coords(item)
+                self.assertEqual((min(points[::2]), max(points[::2])), (70, 150))
+                self.assertEqual((min(points[1::2]), max(points[1::2])), (70, 130))
+                self.assertTrue(shape.contains(110, 100))
+                self.assertIn(item, self._widget_canvas().find_overlapping(109, 99, 111, 101))
+
+    def test_canvas_tracks_automatic_oval_wedges_on_resize(self):
+        oval = Oval(self.screen, 20, 20, 80, 40)
+        for width, count in ((301, 24), (-24000, 96), (300, 20)):
+            with self.subTest(width=width):
+                oval.width(width)
+                self.screen.update()
+                coords = self._item_widget_coordinates(self._item_for(oval))
+                self.assertEqual(len(coords), 2 * count)
+                self.assertCoordinatesAlmostEqual(coords, self._flatten(oval.vertices()))
 
     def test_oval_wedges_preserve_polygon_rendering_intent(self):
         oval = Oval(self.screen, 20, 20, 80, 40)
@@ -358,6 +389,190 @@ class RenderCompatibilityTest(unittest.TestCase):
         self.screen.add(line)
         self.screen.update()
         self.assertIsNotNone(self.screen._backend.item_for(line._render_id))
+
+    def test_back_keeps_objects_and_groups_above_background(self):
+        # Isolate the picture from the shared screen used by the other tests.
+        screen = Screen(320, 200)
+        self.addCleanup(screen._backend.close)
+        screen.picture(PNG)
+        backend = screen._backend
+        background = backend.background_item
+        box = Rectangle(screen, 20, 20, 80, 60)
+        line = Line(screen, 10, 10, 120, 90)
+        label = Text(screen, 'test', 10, 10)
+        screen.update()
+        line.back()
+        screen.update()
+        self.assertEqual(backend.canvas.find_all()[:2], (background, backend.item_for(line._render_id)))
+
+        group = CompoundObject(box, label)
+        for _ in range(2):
+            group.back()
+            screen.update()
+            order = backend.canvas.find_all()
+            self.assertEqual(order[0], background)
+            self.assertEqual(order[-1], backend.item_for(line._render_id))
+            self.assertEqual(order[1:3], (backend.item_for(box._render_id),
+                                          backend.item_for(label._render_id)))
+
+    def test_native_backgrounds_work_without_pillow_and_explain_missing_dependency(self):
+        s = self.screen
+        backend = s._backend
+        with mock.patch.dict(sys.modules, {'PIL': None}):
+            s.picture(PNG)
+            s.picture(GIF)
+            photo = backend.background_ref
+            self.assertIsInstance(photo, backend.tk.PhotoImage)
+            with self.assertRaises(UnsupportedError) as error:
+                s.picture(JPG)
+            self.assertIn('pip install pillow', str(error.exception))
+            self.assertIn(JPG, str(error.exception))
+            self.assertIs(backend.background_ref, photo)
+            self.assertEqual(backend.canvas.itemcget(backend.background_item, 'image'), str(photo))
+
+    def test_picture_errors_preserve_previous_background_and_allow_retry(self):
+        s = self.screen
+        backend = s._backend
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'sky.png'
+            with self.assertRaises(InvalidArgumentError) as error:
+                s.picture(str(path))
+            self.assertIn('Screen.picture()', str(error.exception))
+            self.assertIn(str(path), str(error.exception))
+            self.assertFalse(s._has_background_image)
+            self.assertIsNone(backend.background_item)
+
+            path.write_bytes(Path(PNG).read_bytes())
+            s.picture(str(path))
+            background = backend.background_item
+            previous = backend.background_ref
+            path.write_bytes(b'not a png')
+            with self.assertRaises(InvalidArgumentError) as error:
+                s.picture(str(path))
+            self.assertIn(str(path), str(error.exception))
+            self.assertIs(backend.background_ref, previous)
+            self.assertEqual(backend.canvas.itemcget(background, 'image'), str(previous))
+            path.unlink()
+            with self.assertRaises(InvalidArgumentError):
+                s.picture(str(path))
+            self.assertIs(backend.background_ref, previous)
+            self.assertTrue(s._has_background_image)
+            s.update()
+            s.picture(GIF)
+            self.assertIsNot(backend.background_ref, previous)
+            self.assertEqual(backend.canvas.find_all(), (background,))
+
+    @unittest.skipUnless(importlib.util.find_spec('PIL'), 'Pillow not installed')
+    def test_jpeg_background_replacement_layering_and_cleanup(self):
+        from PIL import Image as PILImage
+
+        s = self.screen
+        backend = s._backend
+        canvas = backend.canvas
+        s.picture(PNG)
+        background = backend.background_item
+        box = Rectangle(s, 0, 0, 10, 10)
+        line = Line(s, 0, 0, 20, 20)
+        group = CompoundObject(box, line)
+        s.update()
+        with TemporaryDirectory() as directory:
+            for suffix, color in (('.jpg', 'red'), ('.jpeg', 'blue')):
+                old_name = canvas.itemcget(background, 'image')
+                path = Path(directory) / ('sky' + suffix)
+                PILImage.new('RGB', (12, 8), color).save(path)
+                s.picture(str(path))
+                box.back()
+                group.back()
+                s.update()
+                self.assertEqual(canvas.find_all(), (background, self._item_for(box), self._item_for(line)))
+                self.assertEqual(canvas.coords(background), [160, 100])
+                name = canvas.itemcget(background, 'image')
+                self.assertNotIn(old_name, canvas.tk.call('image', 'names'))
+                with PILImage.open(path) as expected:
+                    self.assertEqual(canvas.tk.call(name, 'get', 0, 0), expected.getpixel((0, 0)))
+                self.assertNotIn(str(path), backend.source_images)
+
+            with mock.patch.object(PILImage, 'MAX_IMAGE_PIXELS', 1):
+                with self.assertRaisesRegex(UnsupportedError, 'size limit'):
+                    s.picture(str(path))
+            self.assertEqual(canvas.itemcget(background, 'image'), name)
+
+            # A truncated JPEG can have a readable header and fail only on decode.
+            path.write_bytes(path.read_bytes()[:-8])
+            with self.assertRaises(PydrawError) as error:
+                s.picture(str(path))
+            self.assertIn(str(path), str(error.exception))
+            self.assertEqual(canvas.itemcget(background, 'image'), name)
+            self.assertIn(name, canvas.tk.call('image', 'names'))
+        s.color(Color('white'))
+        self.assertNotIn(name, canvas.tk.call('image', 'names'))
+        self.assertNotIn(background, canvas.find_all())
+
+    def test_setting_a_color_releases_only_the_background_picture(self):
+        s = self.screen
+        backend = s._backend
+        s.picture(PNG)
+        background = backend.background_item
+        s.clear()
+        s.reset()
+        s.update()
+        self.assertEqual(backend.canvas.find_all(), (background,))
+        self.assertIsNotNone(backend.background_ref)
+
+        box = Rectangle(s, 0, 0, 10, 10)
+        s.update()
+        s.color(Color('green'))
+        s.update()
+        self.assertIsNone(backend.background_item)
+        self.assertIsNone(backend.background_ref)
+        self.assertEqual(backend.canvas.find_all(), (self._item_for(box),))
+        canvas = backend.canvas
+        self.assertEqual(canvas.winfo_rgb(canvas.cget('background')), canvas.winfo_rgb('green'))
+        s.picture(PNG)
+        box.back()
+        s.update()
+        self.assertEqual(canvas.find_all(), (backend.background_item, self._item_for(box)))
+
+    def test_rejected_colors_leave_tk_screen_usable(self):
+        s = self.screen
+        s.color(Color('blue'))
+        pen = Pen(s, 0, 0)
+        pen.start()
+        pen.move(10, 10)
+        for obj in (s, pen, Text(s, 'test', 0, 0), Line(s, 0, 0, 10, 10)):
+            with self.subTest(obj=type(obj)), self.assertRaises(InvalidArgumentError):
+                obj.color(Color.NONE)
+        s.update()
+        s.clear()
+        s.reset()
+        s.update()
+        canvas = self._widget_canvas()
+        self.assertEqual(canvas.winfo_rgb(canvas.cget('background')), canvas.winfo_rgb('blue'))
+
+    def test_removing_owner_erases_its_trail_only(self):
+        s = self.screen
+        obj = Rectangle(s, 0, 0, 10, 10)
+        trail = obj.pen()
+        obj.move(10, 10)
+        trail.stop()
+        trail.start()
+        obj.move(10, 10)
+        other = Pen(s, 0, 0)
+        other.start()
+        other.move(5, 5)
+        other.stop()
+        s.update()
+        canvas = self._widget_canvas()
+        self.assertEqual(len(canvas.find_all()), 4)
+        obj.remove()
+        s.update()
+        self.assertEqual(canvas.find_all(), (s._backend.item_for(other._ref),))
+        s.add(obj)
+        s.update()
+        self.assertEqual(len(canvas.find_all()), 2)
+        s.clear()
+        s.update()
+        self.assertEqual(canvas.find_all(), ())
 
     def test_pen_retains_and_clears_multiple_strokes(self):
         pen = Pen(self.screen, 10, 10)

@@ -45,6 +45,8 @@ class GameScene(Scene):
         self.player.move(dx * self.SPEED * dt, dy * self.SPEED * dt)
 
     def keydown(self, key):
+        # Sets need hashable values. str(key) gives us the lowercase name
+        # that update() checks each frame.
         self.held.add(str(key))
 
     def keyup(self, key):
@@ -55,6 +57,7 @@ class GameScene(Scene):
             self.goto(MenuScene())
 
     def stop(self):
+        # A release may go to the next scene after we leave this one.
         self.held.clear()
 
 

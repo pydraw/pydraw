@@ -1,0 +1,39 @@
+name: Tk window shutdown
+
+on:
+  push:
+    branches: [render-shutdown]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shutdown:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      PYDRAW_SHUTDOWN_REPEATS: '3'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install Pillow and report Tk version
+        run: |
+          python -m pip install Pillow
+          python -c "import sys, tkinter; print(sys.version, 'Tk', tkinter.TkVersion)"
+      - name: Test native Tk
+        if: runner.os != 'Linux'
+        run: python tests/run_tests.py shutdown screen render runtime line
+      - name: Test Tk on a virtual X display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth xfonts-base
+          xvfb-run -a python tests/run_tests.py shutdown screen render runtime line

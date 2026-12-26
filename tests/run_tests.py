@@ -52,6 +52,7 @@ SUITES = {
         'text_test',
     ),
     'e2e': (
+        'shutdown_test',
         'workflow_e2e_test',
     ),
 }

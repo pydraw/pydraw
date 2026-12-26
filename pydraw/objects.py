@@ -18,6 +18,9 @@ from pydraw.render import EllipseNode, ImageNode, PolygonNode, PolylineNode, Tex
 
 from pydraw.overload import overload
 
+if TYPE_CHECKING:
+    from .compound import CompoundObject
+
 _NORMALIZED_SHAPE_SIZE = 20
 NoneType = type(None)
 
@@ -25,16 +28,17 @@ NoneType = type(None)
 class Pen:
     """Draw a trail by moving the pen between points.
 
-    Call :meth:`start` before moving a standalone pen. A pen returned by
-    :meth:`Object.pen` starts drawing automatically.
+    A standalone pen starts paused. Move it to the desired starting point,
+    then call :meth:`start` to draw. A pen returned by :meth:`Object.pen`
+    starts drawing automatically.
     """
 
     def __init__(self, screen: Screen, x: float, y: float, color: Color = Color('black'), width: int = 2, top: bool = False):
+        verify(screen, Screen, width, int, top, bool)
+        Color._require_solid(color, 'Pen()')
         self._screen = screen
-        self._coordinates = []  # contains all coordinates of the lines
+        self._coordinates = []
         self._location = Location(x, y)  # used for when _drawing = False
-
-        # self._coordinates.append(Location(x, y))
 
         self._color = color
         self._width = width
@@ -42,7 +46,6 @@ class Pen:
 
         self._drawing = False
 
-        self._history = []  # stores old line _refs for clearing
         self._ref = None  # currentLine
         self._strokes = {}
         self._stroke_visibility = {}
@@ -67,60 +70,8 @@ class Pen:
     def move(self, *, dx: float = ..., dy: float = ...) -> Location: ...
 
     def move(self, *args, **kwargs):
-        """
-        Adds a new coordinate to the pen line with a passed difference from the previous coordinate.
-        Requires coordinates to be len > 0.
-
-        Can take two numbers (dx, dy), a tuple, or a Location
-
-        :param dx: the dx to move by
-        :param dy: the dy to move by
-        :return: the location (after change)
-        """
-
-        diff = (0, 0)
-
-        # Basically we don't have an empty tuple at the start.
-        if len(args) > 0 and (type(args[0]) is float or type(args[0]) is int or type(args[0]) is Location or
-                              type(args[0]) is tuple and not len(args[0]) == 0):
-            if len(args) == 1 and (type(args[0]) is tuple or type(args[0]) is Location):
-                diff = (args[0][0], args[0][1])
-            elif len(args) == 2 and all(type(arg) is float or type(arg) is int for arg in args):
-                diff = (args[0], args[1])
-            else:
-                raise InvalidArgumentError(
-                    'Pen#move(): expected a tuple/Location or two numbers (dx, dy).'
-                )
-        elif len(kwargs) == 0:
-            raise InvalidArgumentError(
-                'Pen#move(): expected a tuple/Location or two numbers (dx, dy).'
-            )
-
-        verify_keywords(kwargs, ('dx', 'dy'), 'Pen#move()', case_sensitive=False)
-        for (name, value) in kwargs.items():
-            if type(value) is not int and type(value) is not float:
-                raise InvalidArgumentError(
-                    'Pen#move(): expected a tuple/Location or two numbers (dx, dy).'
-                )
-
-            name = name.lower()
-            if name == 'dx':
-                diff = (value, diff[1])
-            elif name == 'dy':
-                diff = (diff[0], value)
-
-        if not len(self._coordinates) > 0:
-            raise PydrawError('Pen#move(): cannot move before the Pen has been started.')
-
-        current = self.location()
-        location = Location(current.x() + diff[0], current.y() + diff[1])
-        if self._drawing:
-            self._coordinates.append(location)
-        else:
-            self._location = location
-
-        self._update()
-        return location
+        """Move by an offset and return the new position. A paused pen leaves no mark."""
+        return self._move_to(self.location().clone().move(*args, **kwargs))
 
     @_overload
     def moveto(self, x: float, y: float) -> Location: ...
@@ -135,76 +86,34 @@ class Pen:
     def moveto(self, *, x: float = ..., y: float = ...) -> Location: ...
 
     def moveto(self, *args, **kwargs):
-        """
-        Adds a new coordinate to the pen line.
+        """Move to a point and return the new position. A paused pen leaves no mark."""
+        return self._move_to(self.location().clone().moveto(*args, **kwargs))
 
-        Can take two coordinates (x, y), a tuple, or a Location
-
-        :param x: the x to move to
-        :param y: the y to move to
-        :return: the location (after change)
-        """
-
-        # Seed from the effective current position so partial calls work both
-        # while drawing and after the pen has stopped.
-        current = self.location()
-        location = (current.x(), current.y())
-
-        # Basically we don't have an empty tuple at the start.
-        if len(args) > 0 and (type(args[0]) is float or type(args[0]) is int or type(args[0]) is Location or
-                              type(args[0]) is tuple and not len(args[0]) == 0):
-            if len(args) == 1 and (type(args[0]) is tuple or type(args[0]) is Location):
-                location = (args[0][0], args[0][1])
-            elif len(args) == 2 and all(type(arg) is float or type(arg) is int for arg in args):
-                location = (args[0], args[1])
-            else:
-                raise InvalidArgumentError(
-                    'Pen#moveto(): expected a tuple/Location or two numbers (x, y).'
-                )
-        elif len(kwargs) == 0:
-            raise InvalidArgumentError(
-                'Pen#moveto(): expected a tuple/Location or two numbers (x, y).'
-            )
-
-        verify_keywords(kwargs, ('x', 'y'), 'Pen#moveto()', case_sensitive=False)
-        for (name, value) in kwargs.items():
-            if type(value) is not int and type(value) is not float:
-                raise InvalidArgumentError(
-                    'Pen#moveto(): expected a tuple/Location or two numbers (x, y).'
-                )
-
-            name = name.lower()
-            if name == 'x':
-                location = (value, location[1])
-            elif name == 'y':
-                location = (location[0], value)
-
-        if not len(self._coordinates) > 0:
-            raise PydrawError('Pen#moveto(): cannot move before the Pen has been started.')
-
-        new_location = Location(location[0], location[1])
+    def _move_to(self, location):
         if self._drawing:
-            self._coordinates.append(new_location)
+            self._coordinates.append(location)
+            self._update()
         else:
-            self._location = new_location
-
-        self._update()
-        return new_location
+            self._location = location
+        return location
 
     def coordinates(self, *coords: Union[Location, Tuple[float, float]]) -> List[Location]:
         """Get the current stroke's points or replace them with the supplied points."""
 
         if len(coords) > 0:
-            self._coordinates = []
+            if self._ref is None:
+                raise PydrawError('Pen#coordinates(): Pen has not been started.')
 
+            parsed = []
             for pos in coords:
                 if type(pos) is tuple or type(pos) is Location:
-                    self._coordinates.append(Location(pos[0], pos[1]))
+                    parsed.append(Location(pos))
                 else:
                     raise InvalidArgumentError(
                         'Pen#coordinates(): expected only tuples or Locations.'
                     )
 
+            self._coordinates = parsed
             self._update()
 
         return self._coordinates
@@ -228,8 +137,6 @@ class Pen:
             self._location = self._coordinates[-1]
             # don't clear coordinates in case they get altered after we are done drawing
 
-        if self._ref is not None:
-            self._history.append(self._ref)
         self._drawing = False
 
     def drawing(self, drawing: bool = None) -> bool:
@@ -253,33 +160,27 @@ class Pen:
 
     # noinspection PyProtectedMember
     def clear(self):
-        """
-        Clear the line from the screen and all history (coordinates).
-        """
-
-        if len(self._coordinates) > 0:
-            self._location = Location(self._coordinates[-1])
-
-        for line in self._history:
-            self._remove_stroke(line)
-        self._history.clear()
+        """Erase all strokes while preserving the current position and drawing state."""
+        self._location = self.location().clone()
+        for render_id in tuple(self._strokes):
+            if self._drawing and render_id == self._ref:
+                continue
+            self._remove_stroke(render_id)
 
         if self._drawing:
-            self._coordinates = [Location(self._location)]
-            if self._ref is not None:
-                self._strokes[self._ref] = self._coordinates
-                self._stroke_visibility[self._ref] = False
-                self._screen._invalidate_render(self._ref)
+            self._coordinates = [self._location.clone()]
+            self._strokes[self._ref] = self._coordinates
+            self._stroke_visibility[self._ref] = False
+            self._screen._invalidate_render(self._ref)
         else:
             self._coordinates = []
-            if self._ref is not None:
-                self._remove_stroke(self._ref)
-                self._ref = None
+            self._ref = None
+            self._screen._pens.discard(self)
 
     def color(self, color: Color = None) -> Color:
         """Get or set the color of the pen's strokes."""
         if color is not None:
-            verify(color, Color)
+            Color._require_solid(color, 'Pen.color()')
 
             if self._color == color:
                 return self._color
@@ -311,6 +212,7 @@ class Pen:
         return self._top
 
     def _setup(self):
+        self._screen._pens.add(self)
         render_id = self._screen._allocate_render_id()
         self._ref = render_id
         self._strokes[render_id] = self._coordinates
@@ -347,7 +249,6 @@ class Pen:
         self._screen._invalidate_render(self._ref)
 
     def _update_all(self):
-        self._update()
         for render_id in self._strokes:
             self._screen._invalidate_render(render_id)
 
@@ -367,7 +268,7 @@ class Object:
                 parent._invalidate_bounds()
 
     def __init__(self, screen: Screen, x: float = 0, y: float = 0, location: Location = None):
-        verify(screen, Screen, x, (float, int), y, (float, int), location, Location)
+        verify(screen, Screen, x, (float, int), y, (float, int), location, (Location, None))
 
         self._screen = screen
         self._location = location if location is not None else Location(x, y)
@@ -502,7 +403,8 @@ class Object:
     def pen(self, color: Color = Color('black'), width: int = 2, top: bool = False) -> Pen:
         """Start or resume a trail and return its pen. Shapes draw from their center."""
         self._check_pen_supported('pen()')
-        verify(color, Color, width, int, top, bool)
+        Color._require_solid(color, 'Object.pen()')
+        verify(width, int, top, bool)
 
         if self._pen is None:
             location = self._pen_location()
@@ -513,6 +415,8 @@ class Object:
             self._pen.color(color)
             self._pen.width(width)
             self._pen.top(top)
+            if not self._pen.drawing():
+                self._pen.moveto(self._pen_location())
 
         self._pen.drawing(True)
         return self._pen
@@ -575,6 +479,10 @@ class Renderable(Object):
     """
     Base class for drawable, transformable shapes.
 
+    Dimensions are signed. Before rotation, a negative width extends left
+    of the anchor and a negative height extends upward. Use :meth:`bounds`
+    for the enclosing box with nonnegative dimensions.
+
     Subclasses provide their own geometry and rendering details. ``update()``
     synchronizes the rendered object with its current state; subclasses may
     rebuild geometry when a change cannot be applied in place.
@@ -621,6 +529,8 @@ class Renderable(Object):
                  rotation: float = 0,
                  visible: bool = True,
                  location: Location = None):
+        verify(width, (float, int), height, (float, int), color, Color, border, (Color, None),
+               fill, bool, rotation, (float, int), visible, bool)
         super().__init__(screen, x, y, location)
         self._width = width
         self._height = height
@@ -837,7 +747,7 @@ class Renderable(Object):
         location = Location(self._center(centroid=centroid))
 
         if len(args) != 0:
-            if type(args[0]) is Location or type(args[0]) is tuple:
+            if len(args) == 1 and (type(args[0]) is Location or type(args[0]) is tuple):
                 location.moveto(args[0])
             elif type(args[0]) == float or type(args[0]) is int:
                 if len(args) != 2:
@@ -1132,15 +1042,12 @@ class Renderable(Object):
         return self._width, self._height, self._angle % 360
 
     def clone(self):
-        """
-        Clone this renderable!
-
-        :return: a Renderable
-        """
-
-        constructor = type(self)
-        return constructor(self._screen, self.x(), self.y(), self.width(), self.height(), self.color(), self.border(),
-                           self.fill(), self.rotation(), self.visible())
+        """Create an independent shape with the same geometry and appearance."""
+        clone = type(self)(self._screen, self.x(), self.y(), self.width(), self.height(),
+                           self.color(), self.border(), self.fill(),
+                           rotation=self.rotation(), visible=self.visible())
+        clone.border_width(self.border_width())
+        return clone
 
     def vertices(self) -> list:
         """
@@ -1208,9 +1115,13 @@ class Renderable(Object):
             x, y = Location(*args)
 
         # A polygon's vertices can extend outside its nominal dimensions.
+        # The anchor can be either end of each axis when dragging or resizing.
         if not isinstance(self, (CustomRenderable, Polygon)) and self._angle == 0:
-            if not (self.x() <= x <= self.x() + self.width()
-                    and self.y() <= y <= self.y() + self.height()):
+            x1, y1 = self.x(), self.y()
+            x2, y2 = x1 + self.width(), y1 + self.height()
+            if not (x1 <= x <= x2 or x2 <= x <= x1):
+                return False
+            if not (y1 <= y <= y2 or y2 <= y <= y1):
                 return False
 
         # Pre-extract raw (x, y) floats once so the ray-cast loop does pure
@@ -1262,16 +1173,18 @@ class Renderable(Object):
 
         return not (count % 2 == 0)
 
-    def overlaps(self, other: 'Renderable') -> bool:
-        """
-        Returns if this object is overlapping with the passed object.
-
-        :param other: another Renderable instance.
-        :return: true if they are overlapping, false if not.
-        """
+    def overlaps(self, other: 'Union[Renderable, CompoundObject]') -> bool:
+        """Test for contact with a shape or any renderable member of a group."""
 
         if not isinstance(other, Renderable):
-            raise TypeError('Passed non-renderable into Renderable#overlaps(), which takes only Renderables!')
+            # CompoundObject imports Renderable. Defer this import until both exist.
+            from pydraw.compound import CompoundObject
+
+            if isinstance(other, CompoundObject):
+                return other.overlaps(self)
+            raise InvalidArgumentError(
+                f'Renderable.overlaps(): expected a Renderable or CompoundObject, received {type(other).__name__}.'
+            )
 
         # Visibility only controls drawing. Collisions use the same live geometry.
         bounds = self.bounds()
@@ -1640,19 +1553,22 @@ class RoundedRectangle(CustomRenderable):
             ]
         else:
             segments = max(2, min(8, int(math.ceil(radius / 4))))
+            # Reflect the corner offsets and arcs along with the rectangle.
+            rx = math.copysign(radius, width)
+            ry = math.copysign(radius, height)
             corners = (
-                (x + width - radius, y + radius, -90),
-                (x + width - radius, y + height - radius, 0),
-                (x + radius, y + height - radius, 90),
-                (x + radius, y + radius, 180),
+                (x + width - rx, y + ry, -90),
+                (x + width - rx, y + height - ry, 0),
+                (x + rx, y + height - ry, 90),
+                (x + rx, y + ry, 180),
             )
             vertices = []
             for center_x, center_y, start_angle in corners:
                 for step in range(segments + 1):
                     angle = math.radians(start_angle + 90 * step / segments)
                     vertices.append(Location._raw(
-                        center_x + radius * math.cos(angle),
-                        center_y + radius * math.sin(angle),
+                        center_x + rx * math.cos(angle),
+                        center_y + ry * math.sin(angle),
                     ))
 
         if self._angle % 360 != 0:
@@ -1681,6 +1597,21 @@ class CustomPolygon(CustomRenderable):
                  fill: bool = True,
                  rotation: float = 0,
                  visible: bool = True):
+        verify(screen, Screen, color, Color, border, (Color, None), fill, bool,
+               rotation, (float, int), visible, bool)
+        if not isinstance(vertices, (list, tuple)) or len(vertices) < 3:
+            raise InvalidArgumentError(
+                'CustomPolygon(): expected at least three vertices.'
+            )
+
+        real_vertices = []
+        for vertex in vertices:
+            if type(vertex) is not Location and type(vertex) is not tuple:
+                raise InvalidArgumentError(
+                    'CustomPolygon(): each vertex must be a Location or (x, y) tuple.'
+                )
+            real_vertices.append(Location(vertex))
+
         self._screen = screen
         self._color = color
         self._border = border if border is not None else Color.NONE
@@ -1689,30 +1620,10 @@ class CustomPolygon(CustomRenderable):
         self._angle = rotation
         self._visible = visible
 
-        if len(vertices) < 3:
-            raise InvalidArgumentError(
-                'CustomPolygon(): expected at least three vertices.'
-            )
-
-        xmin = vertices[0][0]
-        xmax = vertices[0][0]
-        ymin = vertices[0][1]
-        ymax = vertices[0][1]
-
-        real_vertices = []
-        for vertex in vertices:
-            new_vertex = Location(vertex[0], vertex[1])
-            real_vertices.append(new_vertex)
-
-            if new_vertex.x() < xmin:
-                xmin = new_vertex.x()
-            if new_vertex.x() > xmax:
-                xmax = new_vertex.x()
-
-            if new_vertex.y() < ymin:
-                ymin = new_vertex.y()
-            if new_vertex.y() > ymax:
-                ymax = new_vertex.y()
+        xmin = min(vertex.x() for vertex in real_vertices)
+        xmax = max(vertex.x() for vertex in real_vertices)
+        ymin = min(vertex.y() for vertex in real_vertices)
+        ymax = max(vertex.y() for vertex in real_vertices)
 
         self._vertices = real_vertices
         self._current_vertices = [vertex.clone() for vertex in real_vertices]
@@ -1852,11 +1763,7 @@ class CustomPolygon(CustomRenderable):
         if angle_diff == 0:
             return
 
-        self._angle += angle_diff
-
-        if self._angle >= 360:
-            self._angle = self._angle % 360
-
+        self._angle = (self._angle + angle_diff) % 360
         self._update_coords()
 
     def rotation(self, angle: float = None) -> float:
@@ -1871,12 +1778,12 @@ class CustomPolygon(CustomRenderable):
             verify(angle, (float, int))
 
             if angle % 360 == self._angle % 360:
-                return self._angle
+                return self._angle % 360
 
             self._angle = angle
             self._update_coords()
 
-        return self._angle
+        return self._angle % 360
 
     def _center(self, move_to: Location = None, centroid: bool = False) -> Location:
         if not centroid:
@@ -1942,6 +1849,7 @@ class CustomPolygon(CustomRenderable):
                              self._visible)
         poly.transform(self.transform())
         poly.moveto(self.location())
+        poly.border_width(self.border_width())
 
         return poly
 
@@ -2000,7 +1908,7 @@ class CustomPolygon(CustomRenderable):
 
 
 class Rectangle(Renderable):
-    """Draw a rectangle from its top-left position, width, and height."""
+    """Draw a rectangle from an anchor and a signed width and height."""
 
     # Two constructor forms: (x, y) and (location). The dispatcher honors
     # default arguments, so each full signature also covers every shorter call
@@ -2015,7 +1923,7 @@ class Rectangle(Renderable):
         def __init__(self, *args, **kwargs) -> None: ...
 
     else:
-        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -2027,7 +1935,7 @@ class Rectangle(Renderable):
             self._shape = ((-10, 10), (10, 10), (10, -10), (-10, -10))
             super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
-        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, location: Location, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -2046,12 +1954,9 @@ class Rectangle(Renderable):
 class Oval(Renderable):
     """Draw an oval inside a bounding rectangle. Use equal dimensions for a circle."""
 
-    _default = ((10, 0), (9.51, 3.09), (8.09, 5.88),
-                (5.88, 8.09), (3.09, 9.51), (0, 10), (-3.09, 9.51),
-                (-5.88, 8.09), (-8.09, 5.88), (-9.51, 3.09), (-10, 0),
-                (-9.51, -3.09), (-8.09, -5.88), (-5.88, -8.09),
-                (-3.09, -9.51), (-0.00, -10.00), (3.09, -9.51),
-                (5.88, -8.09), (8.09, -5.88), (9.51, -3.09))
+    # Only the 20 possible automatic counts (20, 24, ..., 96) are cached.
+    # Per-object vertices are built from these immutable normalized points.
+    _automatic_outlines = {}
 
     # Two constructor forms: (x, y) and (location). The dispatcher honors
     # default arguments, so each full signature also covers every shorter call.
@@ -2065,22 +1970,16 @@ class Oval(Renderable):
         def __init__(self, *args, **kwargs) -> None: ...
 
     else:
-        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
                      fill: bool = True,
                      rotation: float = 0,
                      visible: bool = True):
-            self._width = width
-            self._height = height
-            self._custom_wedges = False
-
-            vertices = self._convert_vertices()
-            self._shape = vertices
             super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
-        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, location: Location, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -2090,60 +1989,55 @@ class Oval(Renderable):
             x = location.x()
             y = location.y()
 
-            self._width = width
-            self._height = height
-            self._custom_wedges = False
-
-            vertices = self._convert_vertices()
-            self._shape = vertices
             super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
-    def width(self, width: float = None) -> float:
-        """
-        Get or set the width of the object.
+    def _setup(self):
+        self._custom_wedges = False
+        self._shape = self._automatic_outline()
+        super()._setup()
 
-        :param width: the width to set to in pixels, if any
-        :return: the width of the object
-        """
+    def _automatic_outline(self):
+        # Square-root growth keeps the maximum chord error roughly constant.
+        # Round up per quadrant so every axis endpoint is a vertex.
+        diameter = max(abs(self._width), abs(self._height))
+        count = 20 if diameter <= 300 else min(96, 4 * math.ceil(5 * math.sqrt(diameter / 300)))
+        if count not in self._automatic_outlines:
+            self._automatic_outlines[count] = self._generate_vertices(
+                _NORMALIZED_SHAPE_SIZE / 2, wedges=count
+            )
+        return self._automatic_outlines[count]
 
-        if width is not None:
-            verify(width, (float, int))
-            self._width = width
-            self._update_coords()
-
-        return self._width
-
-    def height(self, height: float = None) -> float:
-        """
-        Get or set the height of the object.
-
-        :param height: the width to set to in pixels, if any
-        :return: the height of the object
-        """
-
-        if height is not None:
-            verify(height, (float, int))
-            self._height = height
-            self._update_coords()
-
-        return self._height
+    def _update_coords(self):
+        if not self._custom_wedges:
+            self._shape = self._automatic_outline()
+        super()._update_coords()
 
     def wedges(self, wedges: int = None) -> int:
         """Get the number of oval segments or set it to an integer of at least 20.
 
-        Setting the count draws the oval as a polygon with that many edges.
+        Automatic counts range from 20 to 96 and follow the longer absolute
+        dimension as the oval is resized. Setting a count draws a polygon
+        with exactly that many edges, even above 96 or after resizing.
         """
         if wedges is not None:
             verify(wedges, int)
             if wedges < 20:
                 raise InvalidArgumentError('Oval(): wedges must be at least 20.')
             self._shape = self._generate_vertices(_NORMALIZED_SHAPE_SIZE / 2, wedges=wedges)
-            self._wedges = wedges
             self._custom_wedges = True
             self._bounds_sig = None
             self._update_coords()
 
-        return self._wedges
+        return len(self._shape)
+
+    def clone(self) -> 'Oval':
+        """Copy the current outline, including the original or custom wedge count."""
+        clone = super().clone()
+        if self._custom_wedges:
+            clone._shape = self._shape
+            clone._custom_wedges = True
+            clone._update_coords()
+        return clone
 
     def slices(self) -> list:
         """
@@ -2171,16 +2065,6 @@ class Oval(Renderable):
             slices.append(slc)
         return slices
 
-    def _convert_vertices(self):
-        radius = ((self._width + self._height) / 2) / 2
-        angle = 18 if radius <= 150 else (radius * 9) / 300
-        shape_vertices = self._generate_vertices(_NORMALIZED_SHAPE_SIZE / 2, angle)
-
-        # Report the wedge count actually generated (size-dependent), not a fixed default.
-        self._wedges = len(shape_vertices)
-
-        return shape_vertices
-
     def _render_node(self):
         return EllipseNode(
             self._render_id,
@@ -2202,7 +2086,7 @@ class Oval(Renderable):
             angles = (math.tau * i / wedges for i in range(wedges))
         else:
             angles = (math.radians(i) for i in range(0, 360, int(angle)))
-        return [(radius * math.cos(a), radius * math.sin(a)) for a in angles]
+        return tuple((radius * math.cos(a), radius * math.sin(a)) for a in angles)
 
 
 class Triangle(Renderable):
@@ -2220,7 +2104,7 @@ class Triangle(Renderable):
         def __init__(self, *args, **kwargs) -> None: ...
 
     else:
-        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -2230,7 +2114,7 @@ class Triangle(Renderable):
             self._shape = ((10, -10), (0, 10), (-10, -10))
             super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
-        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, location: Location, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -2263,7 +2147,7 @@ class Polygon(Renderable):
         def __init__(self, *args, **kwargs) -> None: ...
 
     else:
-        @overload(Screen, int, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, int, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, num_sides: int, x: float, y: float, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -2283,7 +2167,7 @@ class Polygon(Renderable):
 
             super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
-        @overload(Screen, int, Location, (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, int, Location, (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, num_sides: int, location: Location, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -2332,7 +2216,11 @@ class Polygon(Renderable):
 
         :return a Polygon
         """
-        return Polygon(self._screen, self._num_sides, self.x(), self.y(), self.width(), self.height(), self.color(), self.border(), self.fill(), self.rotation(), self.visible())
+        clone = Polygon(self._screen, self._num_sides, self.x(), self.y(), self.width(), self.height(),
+                        self.color(), self.border(), self.fill(), rotation=self.rotation(),
+                        visible=self.visible())
+        clone.border_width(self.border_width())
+        return clone
 
 
 class Image(Renderable):
@@ -2360,7 +2248,7 @@ class Image(Renderable):
         def __init__(self, *args, **kwargs) -> None: ...
 
     else:
-        @overload(Screen, str, (int, float), (int, float), (int, float), (int, float), Color, Color, int, bool)
+        @overload(Screen, str, (int, float), (int, float), (int, float), (int, float), Color, Color, (int, float), bool)
         def __init__(self, screen: Screen, image: str, x: float = 0, y: float = 0,
                      width: float = None,
                      height: float = None,
@@ -2370,7 +2258,7 @@ class Image(Renderable):
                      visible: bool = True):
             self._init_image(screen, image, x, y, width, height, color, border, rotation, visible)
 
-        @overload(Screen, str, Location, (int, float), (int, float), Color, Color, int, bool)
+        @overload(Screen, str, Location, (int, float), (int, float), Color, Color, (int, float), bool)
         def __init__(self, screen: Screen, image: str, location: Location,
                      width: float = None,
                      height: float = None,
@@ -2382,9 +2270,10 @@ class Image(Renderable):
                              width, height, color, border, rotation, visible)
 
     def _init_image(self, screen, image, x, y, width, height, color, border, rotation, visible):
+        verify(color, (Color, None), border, (Color, None), rotation, (float, int), visible, bool)
         self._image_name = image
 
-        self._width, self._height = screen._backend.measure_image(image)
+        self._width, self._height = screen._call_backend('measure_image', image)
 
         if width is not None:
             verify(width, (float, int))
@@ -2392,9 +2281,11 @@ class Image(Renderable):
             verify(height, (float, int))
 
         if width is not None and height is None:
-            height = self._height * width / self._width
+            if self._width:
+                height = self._height * width / self._width
         elif height is not None and width is None:
-            width = self._width * height / self._height
+            if self._height:
+                width = self._width * height / self._height
 
         if width is not None:
             self._width = width
@@ -2640,7 +2531,7 @@ class Image(Renderable):
 
         location = Location(self._center())
         if len(args) != 0:
-            if type(args[0]) is Location or type(args[0]) is tuple:
+            if len(args) == 1 and (type(args[0]) is Location or type(args[0]) is tuple):
                 location.moveto(args[0])
             elif type(args[0]) == float or type(args[0]) is int:
                 if len(args) != 2:
@@ -2714,12 +2605,9 @@ class Image(Renderable):
 
     def vertices(self) -> list:
         """
-        Return the four transformed image corners clockwise.
-
-        At zero rotation the order is top-left, top-right, bottom-right,
-        bottom-left. With rotation, the same corner identities remain in that
-        order; the first point is not necessarily the top-leftmost point on
-        the screen.
+        Return the four transformed image corners. Before rotation they
+        follow the anchor, the width offset, both offsets, and the height
+        offset. Negative dimensions reflect the corresponding axis.
 
         :return: a list of Locations representing the vertices
         """
@@ -2794,7 +2682,7 @@ class Image(Renderable):
         :return: None
         """
 
-        self._frames = self._screen._backend.image_frames(self._image_name)
+        self._frames = self._screen._call_backend('image_frames', self._image_name)
         self._frame = 0
         self._invalidate_render()
 
@@ -2820,14 +2708,21 @@ class Image(Renderable):
         self.update(True)
 
     def frame(self, frame: int = None) -> int:
-        """
-        Set the current frame.
+        """Read the current frame or select one after calling :meth:`load`.
 
-        :param frame: the frame-index to set to
-        :return: the current frame
+        :param frame: an integer from zero through the loaded frame count minus one
+        :return: the current frame index, or -1 before loading
+        :raises PydrawError: if a frame is selected before loading
+        :raises InvalidArgumentError: if the index is invalid
         """
 
         if frame is not None:
+            if self._frames <= 0:
+                raise PydrawError('Image.frame(): call load() before selecting a frame.')
+            if type(frame) is not int or not 0 <= frame < self._frames:
+                raise InvalidArgumentError(
+                    f'Image.frame(): expected an integer from 0 to {self._frames - 1}, received {frame!r}.'
+                )
             self._frame = frame
             self.update(True)
 
@@ -2846,14 +2741,16 @@ class Image(Renderable):
         return self._frames
 
     def clone(self) -> 'Image':
-        constructor = type(self)
-        clone = constructor(self._screen, self._image_name, self.x(), self.y(), self.width(), self.height(),
-                            self.color(), self.border(), self.rotation(), self.visible())
+        """Copy the image's appearance and current frame. The copies advance independently."""
+        clone = type(self)(self._screen, self._image_name, self.x(), self.y(), self.width(), self.height(),
+                           self.color(), self.border(), rotation=self.rotation(), visible=self.visible())
+        clone._border_width = self._border_width
+        clone._mask = self._mask
+        clone._smooth = self._smooth
         clone._flip_x = self._flip_x
         clone._flip_y = self._flip_y
-        if clone._flip_x or clone._flip_y:
-            clone._invalidate_render()
-
+        clone._frames = self._frames
+        clone._frame = self._frame
         return clone
 
     def _update_coords(self):
@@ -2940,6 +2837,12 @@ class Text(CustomRenderable):
                align, str, bold, bool, italic, bool, underline, bool, strikethrough, bool, rotation, (float, int),
                visible, bool)
 
+        Color._require_solid(color, 'Text()')
+        if align.lower() not in self._aligns:
+            raise InvalidArgumentError(
+                f"Text(): expected align 'left', 'center', or 'right'; received {align!r}."
+            )
+        self._align = align.lower()
         true_width, true_height = self._calculate_transform()
         self._width = true_width
         self._height = true_height * (self._text.count('\n') + 1)
@@ -3083,7 +2986,7 @@ class Text(CustomRenderable):
         """
 
         if color is not None:
-            verify(color, Color)
+            Color._require_solid(color, 'Text.color()')
 
             if self._color == color:
                 return self._color
@@ -3136,7 +3039,7 @@ class Text(CustomRenderable):
         if align is not None:
             verify(align, str)
             if align.lower() not in self._aligns:
-                raise PydrawError(
+                raise InvalidArgumentError(
                     f"Text#align(): expected 'left', 'center', or 'right'; received '{align}'."
                 )
 
@@ -3222,14 +3125,14 @@ class Text(CustomRenderable):
             self._angle = rotation
             self._invalidate_render()
 
-        return self._angle
+        return self._angle % 360
 
     def rotate(self, angle_diff: float = 0) -> None:
         """
         Rotate the angle of the text by a difference, in degrees
 
         :param angle_diff: the angle difference to rotate by
-        :return: Nonea
+        :return: None
         """
 
         verify(angle_diff, (float, int))
@@ -3276,7 +3179,7 @@ class Text(CustomRenderable):
 
         location = Location(self._center())
         if len(args) != 0:
-            if type(args[0]) is Location or type(args[0]) is tuple:
+            if len(args) == 1 and (type(args[0]) is Location or type(args[0]) is tuple):
                 location.moveto(args[0])
             elif type(args[0]) == float or type(args[0]) is int:
                 if len(args) != 2:
@@ -3420,7 +3323,8 @@ class Text(CustomRenderable):
         self._update_coords()
 
     def _calculate_transform(self):
-        return self._screen._backend.measure_text(
+        return self._screen._call_backend(
+            'measure_text',
             self._text,
             self._font,
             self._size,
@@ -3468,7 +3372,6 @@ class Line(Object):
                     verify(arg, int)
                     thickness = arg
                 elif count == 2:
-                    verify(arg, (int, tuple))
                     dashes = arg
                 elif count == 3:
                     verify(arg, bool)
@@ -3480,10 +3383,10 @@ class Line(Object):
         self._dashes = dashes
         self._visible = visible
 
-        verify(color, Color, thickness, int, dashes, (int, tuple), visible, bool)
-
-        if dashes is not None and type(dashes) is not tuple:
-            self._dashes = (dashes, dashes)
+        Color._require_solid(color, 'Line()')
+        verify(thickness, int, visible, bool)
+        if dashes is not None:
+            self._validate_dashes(dashes, 'Line()')
 
         # Register only after both endpoints and all style arguments validate.
         super().__init__(screen)
@@ -3561,7 +3464,9 @@ class Line(Object):
             elif len(args) == 2 and all(type(arg) is float or type(arg) is int for arg in args):
                 self._pos1 = Location(args[0], args[1])
             else:
-                raise TypeError('Incorrect Argumentation: Requires either a location, tuple, or two numbers.')
+                raise InvalidArgumentError(
+                    'Line#pos1(): expected a Location, (x, y) tuple, or two numbers.'
+                )
 
             self._update_angle()
             self._invalidate_render()
@@ -3590,7 +3495,9 @@ class Line(Object):
             elif len(args) == 2 and all(type(arg) is float or type(arg) is int for arg in args):
                 self._pos2 = Location(args[0], args[1])
             else:
-                raise TypeError('Incorrect Argumentation: Requires either a location, tuple, or two numbers.')
+                raise InvalidArgumentError(
+                    'Line#pos2(): expected a Location, (x, y) tuple, or two numbers.'
+                )
 
             self._update_angle()
             self._invalidate_render()
@@ -3688,7 +3595,7 @@ class Line(Object):
         elif not args and kwargs:
             first, second = self._pos1.clone(), self._pos2.clone()
         else:
-            raise TypeError('Line#moveto(): expected two points or four coordinates.')
+            raise InvalidArgumentError('Line#moveto(): expected two points or four coordinates.')
 
         for key, value in kwargs.items():
             key = key.lower()
@@ -3787,6 +3694,10 @@ class Line(Object):
         """
 
         if angle is not None:
+            if type(angle) not in (int, float):
+                raise InvalidArgumentError(
+                    f'Line#rotation(): expected a number, received {angle!r}.'
+                )
             self.rotate(angle - self._angle)
 
         return self._angle
@@ -3800,7 +3711,11 @@ class Line(Object):
         :return: the new angle
         """
 
-        if point not in (1, 2):
+        if type(angle_diff) not in (int, float):
+            raise InvalidArgumentError(
+                f'Line#rotate(): expected a number for angle_diff, received {angle_diff!r}.'
+            )
+        if type(point) is not int or point not in (1, 2):
             raise InvalidArgumentError('Line#rotate(): point must be 1 or 2.')
 
         origin = self._pos1 if point == 1 else self._pos2
@@ -3880,7 +3795,7 @@ class Line(Object):
         """
 
         if color is not None:
-            verify(color, Color)
+            Color._require_solid(color, 'Line.color()')
 
             if self._color == color:
                 return self._color
@@ -3905,12 +3820,23 @@ class Line(Object):
 
         return self._thickness
 
+    @staticmethod
+    def _validate_dashes(pattern, method):
+        # Tk represents each dash and gap as an unsigned, nonzero byte.
+        lengths = pattern if type(pattern) is tuple else (pattern,)
+        if not lengths or any(type(length) is not int or not 1 <= length <= 255 for length in lengths):
+            raise InvalidArgumentError(
+                f'{method}: dash and gap lengths must be integers from 1 to 255 pixels. '
+                f'Received {pattern!r}.'
+            )
+
     def dashes(self, dashes: Union[int, tuple] = None) -> Union[int, tuple]:
         """
         Get or set the line's dash pattern.
 
         An integer is a symmetric dash-and-gap length; an ``(on, off)`` tuple
-        supplies the dash and gap lengths in pixels. When no pattern has been configured, the
+        supplies the dash and gap lengths in pixels. Each length must be an
+        integer from 1 through 255. When no pattern has been configured, the
         getter returns ``None`` and the line is solid. The backend may choose
         the closest supported pattern.
 
@@ -3923,12 +3849,7 @@ class Line(Object):
         """
 
         if dashes is not None:
-            verify(dashes, (int, tuple))
-
-            if type(dashes) == tuple:
-                for dash in dashes:
-                    verify(dash, int)
-
+            self._validate_dashes(dashes, 'Line.dashes()')
             self._dashes = dashes
             self._invalidate_render()
 
@@ -3975,7 +3896,8 @@ class Line(Object):
     def intersects(self, obj) -> bool:
         """
         Check if a line intersects with another line, Renderable, or sequence
-        of ``Location`` vertices.
+        of ``Location`` vertices. Touching an edge or lying entirely inside
+        a shape counts as an intersection, even when its fill is off.
 
         :param obj: Line, Renderable, or list/tuple containing Locations
         :return: Whether the line intersects with the object

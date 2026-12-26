@@ -50,6 +50,24 @@ class PenTest(unittest.TestCase):
         with self.assertRaises(InvalidArgumentError):
             pen.moveto(horizontal=10)
 
+    def test_coordinates_validates_inputs_and_started_state_before_mutating(self):
+        unstarted = Pen(self.screen, 10, 20)
+        with self.assertRaises(PydrawError):
+            unstarted.coordinates((1, 2), (3, 4))
+        self.assertEqual(unstarted.coordinates(), [])
+
+        pen = Pen(self.screen, 10, 20)
+        pen.start()
+        pen.move(5, 5)
+        original = list(pen.coordinates())
+        for bad in ('bad', (1,), (1, 2, 3), ('x', 2)):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InvalidArgumentError):
+                    pen.coordinates((0, 0), bad)
+                self.assertEqual(pen.coordinates(), original)
+        self.assertEqual(pen.coordinates((1, 2), Location(3, 4)),
+                         [Location(1, 2), Location(3, 4)])
+
     def test_object_pen_is_lazy_and_tracks_movement(self):
         obj = Rectangle(self.screen, 10, 20, 30, 40)
         self.assertIsNone(obj._pen)

@@ -7,6 +7,7 @@ unit.
 """
 
 import os
+import random
 import unittest
 from unittest import mock
 from pydraw import Screen, Location, Color, Rectangle, Polygon, Triangle, Image, CustomPolygon, Text, Line
@@ -314,6 +315,122 @@ class CompoundObjectTest(unittest.TestCase):
             with self.assertRaises(InvalidArgumentError):
                 inner.contains(point)
 
+    def test_overlap_errors_identify_the_calling_method(self):
+        shape, _, group = self._pair()
+        for obj, method in ((shape, 'Renderable.overlaps()'), (group, 'CompoundObject.overlaps()')):
+            with self.subTest(method=method), self.assertRaises(InvalidArgumentError) as error:
+                obj.overlaps(None)
+            self.assertIn(method, str(error.exception))
+            self.assertIn('expected a Renderable', str(error.exception))
+
+    def test_overlap_uses_child_geometry_in_both_directions(self):
+        s = self.screen
+        # The probe is inside the group's bounds but in the cutout of the L.
+        corner = CustomPolygon(s, [(0, 0), (50, 0), (50, 10), (10, 10), (10, 50), (0, 50)])
+        group = CompoundObject(CompoundObject(corner), Rectangle(s, 100, 0, 10, 10))
+        probe = Rectangle(s, 25, 25, -5, -5)
+        other = CompoundObject(probe)
+        for x, expected in ((25, False), (75, False), (15, True), (8, True)):
+            probe.x(x)
+            for target in (probe, other):
+                with self.subTest(x=x, target=target):
+                    self.assertEqual(group.overlaps(target), expected)
+                    self.assertEqual(target.overlaps(group), expected)
+
+    def test_empty_groups_and_lines_do_not_collide_but_hidden_shapes_do(self):
+        s = self.screen
+        box = Rectangle(s, 0, 0, 20, 20)
+        group = CompoundObject(box)
+        line = Line(s, 0, 0, 20, 20)
+        other = CompoundObject(line)
+        self.assertFalse(group.overlaps(other))
+        self.assertFalse(other.overlaps(box))
+        with self.assertRaises(InvalidArgumentError):
+            group.overlaps(line)
+        other.remove(line)
+        self.assertFalse(other.overlaps(group))
+        self.assertFalse(group.overlaps(other))
+        box.visible(False)
+        other.add(box)
+        self.assertTrue(group.overlaps(other))
+        self.assertTrue(box.overlaps(other))
+
+    def test_collision_index_follows_nested_edits_and_membership_changes(self):
+        a, b, inner = self._pair()
+        outer = CompoundObject(inner, alias=a)
+        probe = Rectangle(self.screen, 50, 5, 5, 5)
+        target = CompoundObject(probe)
+        self.assertFalse(outer.overlaps(target))
+        a.width(55)
+        self.assertTrue(outer.overlaps(target))
+        a.width(20)
+        self.assertFalse(outer.overlaps(target))
+        inner.rotate(90, Location(60, 10))
+        self.assertFalse(outer.overlaps(target))
+        probe.moveto(55, -40)
+        self.assertTrue(outer.overlaps(target))
+        inner.remove(a)
+        self.assertTrue(outer.overlaps(target))
+        outer.remove(name='alias')
+        self.assertFalse(outer.overlaps(target))
+        inner.add(a)
+        self.assertTrue(target.overlaps(outer))
+        CompoundObject(a).move(50, 0)
+        self.assertFalse(target.overlaps(outer))
+
+    def test_fractional_moves_preserve_edge_contacts_without_filling_gaps(self):
+        a = Rectangle(self.screen, 10, 0, 10, 10)
+        b = Rectangle(self.screen, 20, 0, 10, 10)
+        left, right = CompoundObject(a), CompoundObject(b)
+        self.assertTrue(left.overlaps(right))
+        for _ in range(10):
+            left.move(0.1, 0)
+            right.move(0.1, 0)
+            self.assertEqual(left.overlaps(right), a.overlaps(b))
+            self.assertEqual(left.overlaps(b), a.overlaps(b))
+            self.assertEqual(a.overlaps(right), a.overlaps(b))
+        right.move(1e-8, 0)
+        self.assertFalse(left.overlaps(right))
+
+    def test_sparse_groups_skip_impossible_pairs_and_reuse_the_tree_when_moved(self):
+        s = self.screen
+        left = CompoundObject(*(Rectangle(s, x, 0, 2, 2) for x in range(0, 640, 10)))
+        right = CompoundObject(*(Rectangle(s, x, 0, 2, 2) for x in range(1005, 1645, 10)))
+        self.assertFalse(left.overlaps(right))
+        self.assertIsNone(left._collision_tree)
+        self.assertIsNone(right._collision_tree)
+        right.move(-1000, 0)
+        with mock.patch.object(Rectangle, 'overlaps', autospec=True, side_effect=Rectangle.overlaps) as exact:
+            self.assertFalse(left.overlaps(right))
+            exact.assert_not_called()
+            tree = right._collision_tree
+            right.move(-3, 0)
+            self.assertTrue(left.overlaps(right))
+            exact.assert_called_once()
+            self.assertIs(right._collision_tree, tree)
+
+    def test_group_overlaps_matches_exhaustive_checks_through_transforms(self):
+        rng = random.Random(618)
+
+        def shapes():
+            return [rng.choice((Rectangle, Triangle))(self.screen, rng.randrange(200), rng.randrange(200),
+                                                      rng.randrange(5, 24), rng.randrange(5, 24))
+                    for _ in range(12)]
+
+        a, b = shapes(), shapes()
+        left = CompoundObject(CompoundObject(*a[:6]), *a[5:])
+        right = CompoundObject(*b)
+        for step in range(40):
+            with self.subTest(step=step):
+                expected = any(x.overlaps(y) for x in a for y in b)
+                self.assertEqual(left.overlaps(right), expected)
+                self.assertEqual(right.overlaps(left), expected)
+            left.move(rng.uniform(-10, 10), rng.uniform(-10, 10))
+            if step % 4 == 0:
+                right.rotate(17)
+            if step % 5 == 0:
+                rng.choice(a).width(rng.randrange(-20, 20))
+
     def test_cyclic_membership_is_rejected_before_mutation(self):
         a, b, inner = self._pair()
         outer = CompoundObject(inner)
@@ -361,6 +478,78 @@ class CompoundObjectTest(unittest.TestCase):
         a, b, comp = self._pair()
         comp.front()
         comp.back()
+
+    def test_back_preserves_live_order_for_nested_and_shared_children(self):
+        s = self.screen
+        outside = Rectangle(s, 0, 0, 20, 20)
+        a, b, pair = self._pair()
+        c = Rectangle(s, 0, 0, 20, 20)
+        group = CompoundObject(c, pair, b)
+
+        def check_order(*objects):
+            s.update()
+            self.assertEqual(list(s._backend.nodes), [obj._render_id for obj in objects])
+
+        check_order(outside, a, b, c)
+        group.back()
+        check_order(a, b, c, outside)
+        group.back()
+        check_order(a, b, c, outside)
+        a.front()
+        check_order(b, c, outside, a)
+        group.back()
+        check_order(b, c, a, outside)
+        c.back()
+        group.back()
+        check_order(c, b, a, outside)
+        b.front()
+        group.back()
+        check_order(c, a, b, outside)
+
+    def test_front_preserves_live_order_for_nested_and_shared_children(self):
+        s = self.screen
+        a, b, pair = self._pair()
+        c = Rectangle(s, 0, 0, 20, 20)
+        outside = Rectangle(s, 0, 0, 20, 20)
+        group = CompoundObject(c, pair, b)
+
+        def check_order(*objects):
+            s.update()
+            self.assertEqual(list(s._backend.nodes), [obj._render_id for obj in objects])
+
+        check_order(a, b, c, outside)
+        group.front()
+        check_order(outside, a, b, c)
+        a.front()
+        check_order(outside, b, c, a)
+        outside.front()
+        group.front()
+        check_order(outside, b, c, a)
+        c.back()
+        group.front()
+        check_order(outside, c, b, a)
+
+    def test_group_back_respects_front_queued_before_creation_and_readding(self):
+        s = self.screen
+        a = Rectangle(s, 0, 0, 10, 10)
+        a.front()
+        b = Rectangle(s, 0, 0, 10, 10)
+        s.update()
+        expected = [b._render_id, a._render_id]
+        self.assertEqual(list(s._backend.nodes), expected)
+        b.remove()
+        s.add(b)
+        CompoundObject(a, b).back()
+        s.update()
+        self.assertEqual(list(s._backend.nodes), expected)
+
+        # An item removed before its first presentation has no existing layer.
+        c, d, pair = self._pair()
+        c.remove()
+        s.add(c)
+        pair.back()
+        s.update()
+        self.assertEqual(list(s._backend.nodes), [d._render_id, c._render_id, *expected])
 
     def _assert_at(self, obj, x, y):
         self.assertAlmostEqual(obj.x(), x)
@@ -439,6 +628,14 @@ class CompoundObjectTest(unittest.TestCase):
         a, b, comp = self._pair()
         comp.rotation(45)
         self.assertAlmostEqual(comp.rotation(), 45)
+
+    def test_numeric_setters_reject_invalid_values(self):
+        _, _, comp = self._pair()
+        for method in (comp.x, comp.y, comp.rotation):
+            for bad in ('10', True, (1, 2)):
+                with self.subTest(method=method.__name__, value=bad):
+                    with self.assertRaises(InvalidArgumentError):
+                        method(bad)
 
     def test_polygon_vertices_follow_the_group_pivot(self):
         regular = Polygon(self.screen, 5, 12, 22, 40, 35)

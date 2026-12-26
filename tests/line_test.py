@@ -113,11 +113,26 @@ class LineTest(unittest.TestCase):
 
         line.dashes(4)
         self.assertEqual(line.dashes(), 4)
+        self.assertEqual(Line(self.screen, 0, 0, 10, 10, dashes=4).dashes(), 4)
+        self.assertEqual(Line(self.screen, 0, 0, 10, 10, dashes=4)._render_node().dash, (4, 4))
 
         line.dashes((4, 2))
         self.assertEqual(line.dashes(), (4, 2))
 
         self.assertRaises(InvalidArgumentError, line.dashes, 'dash')
+
+    def test_invalid_dash_lengths_fail_at_the_call_site(self):
+        line = Line(self.screen, 0, 0, 20, 20, dashes=(1, 255))
+        before = self.screen.objects()
+        for pattern in ((), 0, -1, 256, (0, 2), (3, 256), (2, 1.5), (True, 1), (2, None)):
+            with self.subTest(pattern=pattern):
+                with self.assertRaisesRegex(InvalidArgumentError, '1 to 255'):
+                    Line(self.screen, 0, 0, 20, 20, dashes=pattern)
+                self.assertEqual(self.screen.objects(), before)
+                with self.assertRaisesRegex(InvalidArgumentError, 'Line.dashes'):
+                    line.dashes(pattern)
+                self.assertEqual(line.dashes(), (1, 255))
+        self.screen.update()
 
     def test_visible(self):
         line = Line(self.screen, 0, 0, 10, 10)
@@ -173,12 +188,13 @@ class LineTest(unittest.TestCase):
     def test_endpoints_reject_bad_input(self):
         line = Line(self.screen, 0, 0, 10, 0)
         # Non-numeric pair is rejected at the guard (previously slipped through).
-        self.assertRaises(TypeError, line.pos1, 'a', 'b')
-        self.assertRaises(TypeError, line.pos2, 'a', 'b')
+        self.assertRaises(InvalidArgumentError, line.pos1, 'a', 'b')
+        self.assertRaises(InvalidArgumentError, line.pos2, 'a', 'b')
         # Two tuples is not a valid endpoint form (previously the 2nd was
         # silently dropped due to an operator-precedence bug).
-        self.assertRaises(TypeError, line.pos1, (1, 2), (3, 4))
-        self.assertRaises(TypeError, line.pos2, (1, 2), (3, 4))
+        self.assertRaises(InvalidArgumentError, line.pos1, (1, 2), (3, 4))
+        self.assertRaises(InvalidArgumentError, line.pos2, (1, 2), (3, 4))
+        self.assertRaises(InvalidArgumentError, line.moveto, 'bad')
 
     def test_lookat_reject_bad_input(self):
         line = Line(self.screen, 0, 0, 10, 0)

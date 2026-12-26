@@ -38,10 +38,32 @@ class ColorTest(unittest.TestCase):
         self.assertEqual(positional.__value__(), (12, 34, 56))
         self.assertEqual(hash(positional), hash(tuple_form))
 
-    def test_invalid_arity_and_types(self):
-        for arguments in ((), ('red', 'blue'), (1, 2, 3, 4), ('1', 2, 3)):
+    def test_rgb_channel_bounds_in_both_forms(self):
+        self.assertEqual(Color(0, 255, 0), Color((0, 255, 0)))
+        for rgb in ((-1, 0, 0), (0, 256, 0), (0, 0, -1), (999, -50, 300), (-1, -1, -1)):
+            for args in (rgb, (rgb,)):
+                with self.subTest(args=args), self.assertRaisesRegex(InvalidArgumentError, '0 and 255'):
+                    Color(*args)
+
+    def test_string_preserves_color_form(self):
+        for color, expected in ((Color(255, 110, 90), '(255, 110, 90)'),
+                                (Color((255, 110, 90)), '(255, 110, 90)'),
+                                (Color('red'), 'red'), (Color('#Af3'), '#Af3')):
+            with self.subTest(expected=expected):
+                self.assertEqual(str(color), expected)
+
+    def test_hex_requires_exactly_three_or_six_ascii_hex_digits(self):
+        self.assertEqual(Color('#Af3'), Color('#aaff33'))
+        for value in ('#', '#12', '#1234', '#F#F#0000', '##abc', '#ZZZZZZ',
+                      '#+11223', '# 11223', '#１２３'):
+            with self.subTest(value=value), self.assertRaises(InvalidArgumentError):
+                Color(value)
+
+    def test_invalid_arity_types_and_names(self):
+        for arguments in ((), ('red', 'blue'), (1, 2, 3, 4), ('1', 2, 3),
+                          ((1, False, 3),), (1.0, 0, 0), (None,), ('not a color',)):
             with self.subTest(arguments=arguments):
-                with self.assertRaises(NameError):
+                with self.assertRaises(InvalidArgumentError):
                     Color(*arguments)
 
     def test_str_is_the_plain_form(self):

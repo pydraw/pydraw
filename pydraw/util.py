@@ -3,22 +3,28 @@ from pydraw.errors import *
 
 def verify_type(obj, required_type):
     """
-    Verifies an objects type is the passed type
+    Verify that an object's exact type matches ``required_type``.
+
+    ``None`` is rejected unless ``None`` (or ``type(None)``) is explicitly
+    included in ``required_type``, e.g. ``(int, None)``.
 
     :param obj: the object to check
-    :param required_type: the expected type
-    :return: True if required type is present or obj is None, else False
+    :param required_type: the expected type or tuple of allowed types
+    :return: True if the object matches ``required_type``, else False
     """
 
     if type(required_type) is tuple and len(required_type) > 0:
-        if obj is None:
-            return True
-
         for allowed_type in required_type:
-            if type(obj) is allowed_type:
+            if allowed_type is None:
+                if obj is None:
+                    return True
+            elif type(obj) is allowed_type:
                 return True
+        return False
 
-    return type(obj) is required_type or obj is None
+    if required_type is None:
+        return obj is None
+    return type(obj) is required_type
 
 
 def verify(*args):

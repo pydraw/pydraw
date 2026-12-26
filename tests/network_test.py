@@ -3665,9 +3665,11 @@ class NetworkIntegrationTest(unittest.TestCase):
     def test_a_dying_backend_is_still_a_clean_shutdown(self):
         printed = io.StringIO()
         with patch.object(self.backend, 'present', side_effect=BackendTerminated):
-            with self.assertRaises(SystemExit), contextlib.redirect_stdout(printed):
+            with self.assertRaises(SystemExit) as exited, contextlib.redirect_stdout(printed):
                 self.screen.update()
-        self.assertIn('Terminated.', printed.getvalue())
+        self.assertEqual(exited.exception.code, 0)
+        self.assertEqual(printed.getvalue(), '')
+        self.assertTrue(self.backend.closed)
 
     def test_listen_discovers_extension_handlers(self):
         module = types.ModuleType('game')

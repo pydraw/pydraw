@@ -62,9 +62,7 @@ class Location:
 
         location = (0, 0)
 
-        # Basically we don't have an empty tuple at the start.
-        if len(args) > 0 and (type(args[0]) is float or type(args[0]) is int or type(args[0]) is Location or
-                              type(args[0]) is tuple and not len(args[0]) == 0):
+        if len(args) > 0:
             if len(args) == 1 and type(args[0]) is tuple:
                 if len(args[0]) != 2 or not all(type(value) in (int, float) for value in args[0]):
                     raise InvalidArgumentError(
@@ -261,6 +259,8 @@ class Location:
     def x(self, new_x: float = None) -> float:
         """Get or set the horizontal coordinate."""
         if new_x is not None:
+            if type(new_x) not in (int, float):
+                raise InvalidArgumentError(f'Location.x(): expected a number, received {new_x!r}.')
             if self._before_change is not None:
                 self._before_change()
             self._x = new_x
@@ -270,6 +270,8 @@ class Location:
     def y(self, new_y: float = None) -> float:
         """Get or set the vertical coordinate."""
         if new_y is not None:
+            if type(new_y) not in (int, float):
+                raise InvalidArgumentError(f'Location.y(): expected a number, received {new_y!r}.')
             if self._before_change is not None:
                 self._before_change()
             self._y = new_y
@@ -277,14 +279,19 @@ class Location:
         return self._y
 
     def distance(self, location) -> float:
-        """
-        Returns the distance between this location and another
+        """Return the straight-line distance to a point.
 
-        :param location: the Location to get the distance to
-        :return: a float
+        :param location: a numeric ``(x, y)`` tuple or an object with
+            ``x()`` and ``y()`` methods, such as a Location
         """
-
-        return math.sqrt((location.x() - self.x()) ** 2 + (location.y() - self.y()) ** 2)
+        if isinstance(location, tuple) and len(location) == 2 and all(
+                type(value) in (int, float) for value in location):
+            x, y = location
+        elif callable(getattr(location, 'x', None)) and callable(getattr(location, 'y', None)):
+            x, y = location.x(), location.y()
+        else:
+            raise InvalidArgumentError('Location.distance(): expected a Location or a numeric (x, y) tuple.')
+        return math.sqrt((x - self.x()) ** 2 + (y - self.y()) ** 2)
 
     def clone(self):
         """
