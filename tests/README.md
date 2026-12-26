@@ -48,8 +48,8 @@ case breaks a canvas command while the window is open and expects one
 `PYDRAW_SHUTDOWN_REPEATS` to repeat the close scenarios.
 
 The [Tk shutdown workflow](../.github/workflows/tk-shutdown.yml) runs three
-repetitions on Windows, macOS and Linux on pushes to `render-shutdown` and
-on pull requests.
+repetitions on Windows and Linux on pushes to `render-shutdown` and on pull
+requests (macOS is verified locally).
 
 The automated tests invoke the installed window close handler directly.
 For a desktop smoke test, run the following program from a terminal and
