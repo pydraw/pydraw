@@ -2810,29 +2810,32 @@ class TkBackend(ScreenBackend):
 
     def listen(self):
         self.events.clear()
-        self.canvas.focus_force()
-        self.canvas.bind('<Key>', self._queue_keydown)
-        self.canvas.bind('<KeyRelease>', self._queue_keyup)
-        self.canvas.bind('<Motion>', self._queue_mousemove)
-        for button in (1, 2, 3):
-            self.canvas.bind(
-                '<Button-{}>'.format(button),
-                lambda event, button=button: self._queue_pointer(
-                    'mousedown', event, button
-                ),
-            )
-            self.canvas.bind(
-                '<Button{}-ButtonRelease>'.format(button),
-                lambda event, button=button: self._queue_pointer(
-                    'mouseup', event, button
-                ),
-            )
-            self.canvas.bind(
-                '<B{}-Motion>'.format(button),
-                lambda event, button=button: self._queue_pointer(
-                    'mousedrag', event, button
-                ),
-            )
+        try:
+            self.canvas.focus_force()
+            self.canvas.bind('<Key>', self._queue_keydown)
+            self.canvas.bind('<KeyRelease>', self._queue_keyup)
+            self.canvas.bind('<Motion>', self._queue_mousemove)
+            for button in (1, 2, 3):
+                self.canvas.bind(
+                    '<Button-{}>'.format(button),
+                    lambda event, button=button: self._queue_pointer(
+                        'mousedown', event, button
+                    ),
+                )
+                self.canvas.bind(
+                    '<Button{}-ButtonRelease>'.format(button),
+                    lambda event, button=button: self._queue_pointer(
+                        'mouseup', event, button
+                    ),
+                )
+                self.canvas.bind(
+                    '<B{}-Motion>'.format(button),
+                    lambda event, button=button: self._queue_pointer(
+                        'mousedrag', event, button
+                    ),
+                )
+        except self.tk.TclError:
+            self._tk_failure('bind input events')
 
     def _position(self, event):
         return (
@@ -3187,15 +3190,24 @@ class TkBackend(ScreenBackend):
         return ImageTk.PhotoImage(image=image, master=self.root)
 
     def set_title(self, title):
-        self.root.title(title)
+        try:
+            self.root.title(title)
+        except self.tk.TclError:
+            self._tk_failure('set the window title')
 
     def set_background(self, color):
-        self.canvas.configure(background=self._color(color))
+        try:
+            self.canvas.configure(background=self._color(color))
+        except self.tk.TclError:
+            self._tk_failure('set the background color')
 
     def set_background_image(self, source):
         if source is None:
             if self.background_item is not None:
-                self.canvas.delete(self.background_item)
+                try:
+                    self.canvas.delete(self.background_item)
+                except self.tk.TclError:
+                    self._tk_failure('clear the background picture')
                 self.background_item = None
                 self.background_ref = None
             return
@@ -3205,17 +3217,20 @@ class TkBackend(ScreenBackend):
         extension = os.path.splitext(source)[1].lower()
         photo = self._load_photo(source, extension, 'Screen.picture()')
         width, height = self.canvas_size()
-        if self.background_item is None:
-            self.background_item = self.canvas.create_image(
-                width / 2,
-                height / 2,
-                image=photo,
-            )
-        else:
-            self.canvas.itemconfigure(self.background_item, image=photo)
-            self.canvas.coords(self.background_item, width / 2, height / 2)
-        self.background_ref = photo
-        self.canvas.tag_lower(self.background_item)
+        try:
+            if self.background_item is None:
+                self.background_item = self.canvas.create_image(
+                    width / 2,
+                    height / 2,
+                    image=photo,
+                )
+            else:
+                self.canvas.itemconfigure(self.background_item, image=photo)
+                self.canvas.coords(self.background_item, width / 2, height / 2)
+            self.background_ref = photo
+            self.canvas.tag_lower(self.background_item)
+        except self.tk.TclError:
+            self._tk_failure('set the background picture')
 
     @staticmethod
     def _color(color):
@@ -3247,16 +3262,24 @@ class TkBackend(ScreenBackend):
             self._tk_failure('measure the window')
 
     def resize(self, width, height):
-        self.canvas.configure(width=width, height=height)
-        self.root.geometry('{}x{}'.format(width, height))
-        self._canvas_size = None
-        self.root.update_idletasks()
+        try:
+            self.canvas.configure(width=width, height=height)
+            self.root.geometry('{}x{}'.format(width, height))
+            self._canvas_size = None
+            self.root.update_idletasks()
+        except self.tk.TclError:
+            self._tk_failure('resize the window')
+        if self.closed:
+            raise BackendTerminated()
 
     def set_fullscreen(self, fullscreen):
-        self.root.attributes('-fullscreen', fullscreen)
-        return bool(self.root.tk.getboolean(
-            self.root.attributes('-fullscreen')
-        ))
+        try:
+            self.root.attributes('-fullscreen', fullscreen)
+            return bool(self.root.tk.getboolean(
+                self.root.attributes('-fullscreen')
+            ))
+        except self.tk.TclError:
+            self._tk_failure('change fullscreen mode')
 
     def alert(self, text, title, accept_text, cancel_text):
         from tkinter.simpledialog import SimpleDialog
@@ -3307,14 +3330,17 @@ class TkBackend(ScreenBackend):
         if italic:
             decorations.append('italic')
         font_data = (font, -size, ' '.join(decorations))
-        measured_font = self.fonts.get(font_data)
-        if measured_font is None:
-            measured_font = tkfont.Font(root=self.root, font=font_data)
-            self.fonts[font_data] = measured_font
+        try:
+            measured_font = self.fonts.get(font_data)
+            if measured_font is None:
+                measured_font = tkfont.Font(root=self.root, font=font_data)
+                self.fonts[font_data] = measured_font
 
-        width = max((measured_font.measure(line) for line in text.split('\n')),
-                    default=0)
-        return width, measured_font.metrics('linespace')
+            width = max((measured_font.measure(line) for line in text.split('\n')),
+                        default=0)
+            return width, measured_font.metrics('linespace')
+        except self.tk.TclError:
+            self._tk_failure('measure text')
 
     def measure_image(self, source):
         extension = os.path.splitext(source)[1].lower()
@@ -3497,7 +3523,7 @@ class Screen:
 
         if title is not None:
             verify(title, str)
-            self._active_backend.set_title(title)
+            self._call_backend('set_title', title)
             self._title = title
 
         return self._title
@@ -3513,9 +3539,9 @@ class Screen:
 
         if color is not None:
             Color._require_solid(color, 'Screen.color()')
-            self._active_backend.set_background(color.rgb())
+            self._call_backend('set_background', color.rgb())
             if self._has_background_image:
-                self._active_backend.set_background_image(None)
+                self._call_backend('set_background_image', None)
                 self._has_background_image = False
             self._color = color
         return self._color
@@ -3537,7 +3563,7 @@ class Screen:
 
         if type(pic) is not str:
             raise InvalidArgumentError('Screen.picture(): expected an image path.')
-        self._active_backend.set_background_image(pic)
+        self._call_backend('set_background_image', pic)
         self._has_background_image = True
 
     def resize(self, width: int, height: int) -> None:
@@ -3552,7 +3578,8 @@ class Screen:
         """
 
         verify(width, int, height, int)
-        self._active_backend.resize(width, height)
+        self._call_backend('resize', width, height)
+        self._check_open()
 
     def size(self) -> (int, int):
         """
@@ -3562,7 +3589,7 @@ class Screen:
         :return: a tuple containing the width and height of the WINDOW
         """
 
-        return self._active_backend.window_size()
+        return self._call_backend('window_size')
 
     def _dims(self) -> tuple:
         """Return the last known canvas dimensions, including during Scene.stop()."""
@@ -3644,10 +3671,7 @@ class Screen:
         :return: True if accept was pressed, False if cancel was pressed
         """
         verify(text, str, title, str, accept_text, str, cancel_text, str)
-        try:
-            result = self._active_backend.alert(text, title, accept_text, cancel_text)
-        except BackendTerminated:
-            self.exit()
+        result = self._call_backend('alert', text, title, accept_text, cancel_text)
         self._check_open()
         return result
 
@@ -3662,11 +3686,8 @@ class Screen:
 
         verify(text, str, title, str)
 
-        try:
-            response = self._active_backend.prompt(text, title)
-        except BackendTerminated:
-            self.exit()
-        self._active_backend.listen()
+        response = self._call_backend('prompt', text, title)
+        self._call_backend('listen')
         return response
 
     def grid(self, rows: int = None, cols: int = None, cellsize: tuple = (50, 50), helpers: bool = True):
@@ -3763,7 +3784,7 @@ class Screen:
         if not filename.endswith('.png'):
             filename += '.png'
 
-        return self._active_backend.grab(filename)
+        return self._call_backend('grab', filename)
 
     def fullscreen(self, fullscreen: bool = None) -> bool:
         """
@@ -3778,7 +3799,7 @@ class Screen:
 
         if fullscreen is not None:
             verify(fullscreen, bool)
-            self._fullscreen = self._active_backend.set_fullscreen(fullscreen)
+            self._fullscreen = self._call_backend('set_fullscreen', fullscreen)
             self.update()
 
         return self._fullscreen
@@ -4097,6 +4118,13 @@ class Screen:
         self._check_open()
         return self._backend
 
+    def _call_backend(self, method_name, *args):
+        """Invoke a backend method and exit cleanly if closure occurs mid-call."""
+        try:
+            return getattr(self._active_backend, method_name)(*args)
+        except BackendTerminated:
+            self.exit()
+
     def _check_open(self):
         if self._backend.closed:
             self.exit()
@@ -4259,8 +4287,8 @@ class Screen:
         self._listen()
 
     def _listen(self):
-        self._active_backend.set_handlers(tuple(self.registry))
-        self._active_backend.listen()
+        self._call_backend('set_handlers', tuple(self.registry))
+        self._call_backend('listen')
 
     class Key:
         """A key passed to a keyboard callback.
@@ -6800,7 +6828,7 @@ class Image(Renderable):
         verify(color, (Color, None), border, (Color, None), rotation, (float, int), visible, bool)
         self._image_name = image
 
-        self._width, self._height = screen._active_backend.measure_image(image)
+        self._width, self._height = screen._call_backend('measure_image', image)
 
         if width is not None:
             verify(width, (float, int))
@@ -7209,7 +7237,7 @@ class Image(Renderable):
         :return: None
         """
 
-        self._frames = self._screen._active_backend.image_frames(self._image_name)
+        self._frames = self._screen._call_backend('image_frames', self._image_name)
         self._frame = 0
         self._invalidate_render()
 
@@ -7850,7 +7878,8 @@ class Text(CustomRenderable):
         self._update_coords()
 
     def _calculate_transform(self):
-        return self._screen._active_backend.measure_text(
+        return self._screen._call_backend(
+            'measure_text',
             self._text,
             self._font,
             self._size,

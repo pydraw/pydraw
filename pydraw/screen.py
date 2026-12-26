@@ -84,7 +84,7 @@ class Screen:
 
         if title is not None:
             verify(title, str)
-            self._active_backend.set_title(title)
+            self._call_backend('set_title', title)
             self._title = title
 
         return self._title
@@ -100,9 +100,9 @@ class Screen:
 
         if color is not None:
             Color._require_solid(color, 'Screen.color()')
-            self._active_backend.set_background(color.rgb())
+            self._call_backend('set_background', color.rgb())
             if self._has_background_image:
-                self._active_backend.set_background_image(None)
+                self._call_backend('set_background_image', None)
                 self._has_background_image = False
             self._color = color
         return self._color
@@ -124,7 +124,7 @@ class Screen:
 
         if type(pic) is not str:
             raise InvalidArgumentError('Screen.picture(): expected an image path.')
-        self._active_backend.set_background_image(pic)
+        self._call_backend('set_background_image', pic)
         self._has_background_image = True
 
     def resize(self, width: int, height: int) -> None:
@@ -139,7 +139,8 @@ class Screen:
         """
 
         verify(width, int, height, int)
-        self._active_backend.resize(width, height)
+        self._call_backend('resize', width, height)
+        self._check_open()
 
     def size(self) -> (int, int):
         """
@@ -149,7 +150,7 @@ class Screen:
         :return: a tuple containing the width and height of the WINDOW
         """
 
-        return self._active_backend.window_size()
+        return self._call_backend('window_size')
 
     def _dims(self) -> tuple:
         """Return the last known canvas dimensions, including during Scene.stop()."""
@@ -231,10 +232,7 @@ class Screen:
         :return: True if accept was pressed, False if cancel was pressed
         """
         verify(text, str, title, str, accept_text, str, cancel_text, str)
-        try:
-            result = self._active_backend.alert(text, title, accept_text, cancel_text)
-        except BackendTerminated:
-            self.exit()
+        result = self._call_backend('alert', text, title, accept_text, cancel_text)
         self._check_open()
         return result
 
@@ -249,11 +247,8 @@ class Screen:
 
         verify(text, str, title, str)
 
-        try:
-            response = self._active_backend.prompt(text, title)
-        except BackendTerminated:
-            self.exit()
-        self._active_backend.listen()
+        response = self._call_backend('prompt', text, title)
+        self._call_backend('listen')
         return response
 
     def grid(self, rows: int = None, cols: int = None, cellsize: tuple = (50, 50), helpers: bool = True):
@@ -350,7 +345,7 @@ class Screen:
         if not filename.endswith('.png'):
             filename += '.png'
 
-        return self._active_backend.grab(filename)
+        return self._call_backend('grab', filename)
 
     def fullscreen(self, fullscreen: bool = None) -> bool:
         """
@@ -365,7 +360,7 @@ class Screen:
 
         if fullscreen is not None:
             verify(fullscreen, bool)
-            self._fullscreen = self._active_backend.set_fullscreen(fullscreen)
+            self._fullscreen = self._call_backend('set_fullscreen', fullscreen)
             self.update()
 
         return self._fullscreen
@@ -684,6 +679,13 @@ class Screen:
         self._check_open()
         return self._backend
 
+    def _call_backend(self, method_name, *args):
+        """Invoke a backend method and exit cleanly if closure occurs mid-call."""
+        try:
+            return getattr(self._active_backend, method_name)(*args)
+        except BackendTerminated:
+            self.exit()
+
     def _check_open(self):
         if self._backend.closed:
             self.exit()
@@ -846,8 +848,8 @@ class Screen:
         self._listen()
 
     def _listen(self):
-        self._active_backend.set_handlers(tuple(self.registry))
-        self._active_backend.listen()
+        self._call_backend('set_handlers', tuple(self.registry))
+        self._call_backend('listen')
 
     class Key:
         """A key passed to a keyboard callback.

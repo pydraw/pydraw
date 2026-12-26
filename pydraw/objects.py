@@ -2273,7 +2273,7 @@ class Image(Renderable):
         verify(color, (Color, None), border, (Color, None), rotation, (float, int), visible, bool)
         self._image_name = image
 
-        self._width, self._height = screen._active_backend.measure_image(image)
+        self._width, self._height = screen._call_backend('measure_image', image)
 
         if width is not None:
             verify(width, (float, int))
@@ -2682,7 +2682,7 @@ class Image(Renderable):
         :return: None
         """
 
-        self._frames = self._screen._active_backend.image_frames(self._image_name)
+        self._frames = self._screen._call_backend('image_frames', self._image_name)
         self._frame = 0
         self._invalidate_render()
 
@@ -3323,7 +3323,8 @@ class Text(CustomRenderable):
         self._update_coords()
 
     def _calculate_transform(self):
-        return self._screen._active_backend.measure_text(
+        return self._screen._call_backend(
+            'measure_text',
             self._text,
             self._font,
             self._size,

@@ -800,5 +800,99 @@ class VerifyTypeTest(unittest.TestCase):
                 call()
 
 
+class TkBoundaryErrorTest(unittest.TestCase):
+
+    @staticmethod
+    def _fake_tk_backend():
+        class FakeTk:
+            class TclError(Exception):
+                pass
+
+        backend = object.__new__(TkBackend)
+        backend.tk = FakeTk
+        backend.root = mock.Mock()
+        backend.canvas = mock.Mock()
+        backend.events = []
+        backend.fonts = {}
+        backend.closed = False
+        backend.running = False
+        backend._scheduled_frame = None
+        backend._canvas_size = (320, 200)
+        backend.width = 320
+        backend.height = 200
+        backend.background_item = None
+        backend.background_ref = None
+        return backend
+
+    def test_tk_methods_wrap_live_tcl_errors_and_signal_closure(self):
+        from pydraw.runtime import BackendTerminated
+
+        backend = self._fake_tk_backend()
+        error = backend.tk.TclError('tk boom')
+
+        cases = (
+            ('listen', backend.canvas, 'focus_force', lambda: backend.listen(), 'bind input events'),
+            ('set_title', backend.root, 'title', lambda: backend.set_title('x'), 'set the window title'),
+            ('set_background', backend.canvas, 'configure', lambda: backend.set_background((1, 2, 3)), 'set the background color'),
+            ('clear_picture', backend.canvas, 'delete', lambda: (setattr(backend, 'background_item', 9), backend.set_background_image(None)), 'clear the background picture'),
+            ('resize', backend.root, 'geometry', lambda: backend.resize(400, 300), 'resize the window'),
+            ('set_fullscreen', backend.root, 'attributes', lambda: backend.set_fullscreen(True), 'change fullscreen mode'),
+        )
+        for name, target, attr, invoke, message in cases:
+            with self.subTest(case=name):
+                backend.closed = False
+                setattr(target, attr, mock.Mock(side_effect=error))
+                with self.assertRaisesRegex(PydrawError, message) as raised:
+                    invoke()
+                self.assertIs(raised.exception.__context__, error)
+                self.assertTrue(raised.exception.__suppress_context__)
+
+                backend.closed = True
+                with self.assertRaises(BackendTerminated):
+                    invoke()
+
+        # measure_text wraps TclError from tkinter.font.Font
+        backend.closed = False
+        with mock.patch('tkinter.font.Font', side_effect=error):
+            with self.assertRaisesRegex(PydrawError, 'measure text') as raised:
+                backend.measure_text('hi', 'Arial', 16, False, False)
+            self.assertIs(raised.exception.__context__, error)
+            backend.closed = True
+            with self.assertRaises(BackendTerminated):
+                backend.measure_text('hi', 'Arial', 16, False, False)
+
+    def test_resize_detects_closure_during_update_idletasks(self):
+        from pydraw.runtime import BackendTerminated
+
+        backend = self._fake_tk_backend()
+        backend.root.update_idletasks.side_effect = lambda: setattr(backend, 'closed', True)
+        with self.assertRaises(BackendTerminated):
+            backend.resize(400, 300)
+
+    def test_screen_exits_quietly_on_mid_call_backend_termination(self):
+        from pydraw.runtime import BackendTerminated
+
+        with mock.patch('pydraw.screen._default_runtime', return_value=RecordingRuntime()):
+            screen = Screen(320, 200)
+
+        for method, call in (
+            ('set_title', lambda: screen.title('Next')),
+            ('set_background', lambda: screen.color(Color('red'))),
+            ('set_background_image', lambda: screen.picture('bg.png')),
+            ('resize', lambda: screen.resize(400, 300)),
+            ('window_size', lambda: screen.size()),
+            ('grab', lambda: screen.grab('shot.png')),
+            ('set_fullscreen', lambda: screen.fullscreen(True)),
+            ('listen', lambda: screen.listen()),
+            ('measure_text', lambda: Text(screen, 'hi', 0, 0)),
+        ):
+            with self.subTest(method=method):
+                screen._backend.closed = False
+                with mock.patch.object(screen._backend, method, side_effect=BackendTerminated):
+                    with self.assertRaises(SystemExit) as exited:
+                        call()
+                self.assertEqual(exited.exception.code, 0)
+
+
 if __name__ == '__main__':
     unittest.main()
