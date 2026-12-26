@@ -928,6 +928,60 @@ class TkBoundaryErrorTest(unittest.TestCase):
             self.assertNotIsInstance(raised.exception, UnsupportedError)
             self.assertIn('/missing/shot.png', str(raised.exception))
 
+    def test_configure_ignores_unmapped_and_closed_events_without_querying_tk(self):
+        from types import SimpleNamespace
+
+        backend = self._fake_tk_backend()
+        backend.canvas.winfo_width.side_effect = AssertionError('must not query Tk in _configure')
+
+        backend._configure(SimpleNamespace(width=1, height=1))
+        self.assertEqual(backend.canvas_size(), (320, 200))
+
+        backend._configure(SimpleNamespace(width=640, height=480))
+        self.assertEqual(backend.canvas_size(), (640, 480))
+
+        backend.closed = True
+        backend._configure(SimpleNamespace(width=100, height=100))
+        self.assertEqual(backend.canvas_size(), (640, 480))
+
+    def test_run_does_not_quit_again_after_close_and_close_tolerates_destroyed_root(self):
+        backend = self._fake_tk_backend()
+        callbacks = []
+        quit_calls = []
+
+        def after(delay, cb):
+            callbacks.append(cb)
+            return len(callbacks)
+
+        def mainloop():
+            while callbacks:
+                callbacks.pop(0)()
+
+        def destroy():
+            raise backend.tk.TclError('already destroyed')
+
+        backend.root.after.side_effect = after
+        backend.root.mainloop.side_effect = mainloop
+        backend.root.quit.side_effect = lambda: quit_calls.append(backend.closed)
+        backend.root.destroy.side_effect = destroy
+
+        def exit_during_step():
+            backend.close()
+            raise SystemExit(0)
+
+        with self.assertRaises(SystemExit) as exited:
+            backend.run(exit_during_step, 1 / 60)
+        self.assertEqual(exited.exception.code, 0)
+        # quit() was called once by _mark_closed(), not a second time post-destroy.
+        self.assertEqual(len(quit_calls), 1)
+
+        # A live callback error still calls quit() once to leave mainloop().
+        backend.closed = False
+        quit_calls.clear()
+        with self.assertRaisesRegex(ValueError, 'live error'):
+            backend.run(lambda: (_ for _ in ()).throw(ValueError('live error')), 1 / 60)
+        self.assertEqual(quit_calls, [False])
+
 
 if __name__ == '__main__':
     unittest.main()

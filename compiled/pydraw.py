@@ -2791,8 +2791,12 @@ class TkBackend(ScreenBackend):
         raise PydrawError(f'pyDraw could not {action}.') from None
 
     def _configure(self, event):
-        self._canvas_size = None
-        self.canvas_size()
+        if self.closed:
+            return
+        if event.width > 1 and event.height > 1:
+            self._canvas_size = (event.width, event.height)
+            self.width = event.width
+            self.height = event.height
 
     def poll_events(self):
         if self.closed:
@@ -3418,7 +3422,8 @@ class TkBackend(ScreenBackend):
             except BaseException as error:
                 # Re-raise outside Tk's callback wrapper with the original traceback.
                 failure = error
-                self.root.quit()
+                if not self.closed:
+                    self.root.quit()
 
         schedule(1)
         self.running = True
@@ -3438,7 +3443,10 @@ class TkBackend(ScreenBackend):
         if self.closed:
             return
         self._mark_closed()
-        self.root.destroy()
+        try:
+            self.root.destroy()
+        except self.tk.TclError:
+            pass
 
 
 class TkRuntime(Runtime):
