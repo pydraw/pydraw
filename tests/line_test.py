@@ -113,6 +113,8 @@ class LineTest(unittest.TestCase):
 
         line.dashes(4)
         self.assertEqual(line.dashes(), 4)
+        self.assertEqual(Line(self.screen, 0, 0, 10, 10, dashes=4).dashes(), 4)
+        self.assertEqual(Line(self.screen, 0, 0, 10, 10, dashes=4)._render_node().dash, (4, 4))
 
         line.dashes((4, 2))
         self.assertEqual(line.dashes(), (4, 2))
@@ -122,7 +124,7 @@ class LineTest(unittest.TestCase):
     def test_invalid_dash_lengths_fail_at_the_call_site(self):
         line = Line(self.screen, 0, 0, 20, 20, dashes=(1, 255))
         before = self.screen.objects()
-        for pattern in (0, -1, 256, (0, 2), (3, 256), (2, 1.5), (True, 1), (2, None)):
+        for pattern in ((), 0, -1, 256, (0, 2), (3, 256), (2, 1.5), (True, 1), (2, None)):
             with self.subTest(pattern=pattern):
                 with self.assertRaisesRegex(InvalidArgumentError, '1 to 255'):
                     Line(self.screen, 0, 0, 20, 20, dashes=pattern)

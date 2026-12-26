@@ -7852,9 +7852,6 @@ class Line(Object):
         if dashes is not None:
             self._validate_dashes(dashes, 'Line()')
 
-        if dashes is not None and type(dashes) is not tuple:
-            self._dashes = (dashes, dashes)
-
         # Register only after both endpoints and all style arguments validate.
         super().__init__(screen)
         self._update_angle()
@@ -8278,8 +8275,8 @@ class Line(Object):
     @staticmethod
     def _validate_dashes(pattern, method):
         # Tk represents each dash and gap as an unsigned, nonzero byte.
-        lengths = pattern if isinstance(pattern, tuple) else (pattern,)
-        if any(type(length) is not int or not 1 <= length <= 255 for length in lengths):
+        lengths = pattern if type(pattern) is tuple else (pattern,)
+        if not lengths or any(type(length) is not int or not 1 <= length <= 255 for length in lengths):
             raise InvalidArgumentError(
                 f'{method}: dash and gap lengths must be integers from 1 to 255 pixels. '
                 f'Received {pattern!r}.'
