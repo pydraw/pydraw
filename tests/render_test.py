@@ -28,6 +28,22 @@ def node(render_id, x=0):
 
 class RenderQueueTest(unittest.TestCase):
 
+    def test_retry_rebuilds_moves_and_preserves_stacking_and_later_edits(self):
+        queue = RenderQueue()
+        state = {1: 0, 2: 0, 3: 0}
+        ids = tuple(queue.register(lambda i=i: node(i, state[i])) for i in state)
+        queue.take()
+        state[1] = 5
+        queue.translate_group(object(), ids[:1], 5, 0)
+        queue.front(1)
+        queue.back(2)
+        queue.remove(3)
+        queue.retry(queue.take())
+        state[1] = 10
+        retry = queue.take()
+        self.assertEqual(retry, RenderBatch((node(1, 10),), (3,), (1,), (2,)))
+        self.assertTrue(queue.take().empty())
+
     def test_multiple_invalidations_produce_one_latest_node(self):
         queue = RenderQueue()
         state = {'x': 0}

@@ -735,7 +735,11 @@ class Screen:
             if self._apply_pending_scene():
                 self._check_open()
             frame = self._render_queue.take()
-            self._active_backend.present(frame)
+            try:
+                self._active_backend.present(frame)
+            except PydrawError:
+                self._render_queue.retry(frame)
+                raise
             self._check_open()
         except BackendTerminated:
             self.exit()

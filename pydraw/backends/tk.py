@@ -175,9 +175,10 @@ class TkBackend(ScreenBackend):
             return None
 
         for render_id in frame.removals:
-            item = self.items.pop(render_id, None)
+            item = self.items.get(render_id)
             if item is not None:
                 self.canvas.delete(item)
+                del self.items[render_id]
             self.image_refs.pop(render_id, None)
             self.image_keys.pop(render_id, None)
 

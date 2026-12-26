@@ -2379,6 +2379,23 @@ class RenderQueue:
         """Queue a relative move for already presented render nodes."""
         self._translations.append((owner, tuple(render_ids), dx, dy))
 
+    def retry(self, batch: RenderBatch) -> None:
+        """Rebuild a partially presented frame from current object state."""
+        for render_id in batch.removals:
+            if render_id not in self._sources:
+                self.remove(render_id)
+        for node in batch.upserts:
+            self.invalidate(node.id)
+        # A move might already have succeeded. Redraw at the absolute position
+        # so retrying the frame cannot move the same objects twice.
+        for _, ids, _, _ in batch.translations:
+            for render_id in ids:
+                self.invalidate(render_id)
+        for render_id in batch.backs:
+            self.back(render_id)
+        for render_id in batch.fronts:
+            self.front(render_id)
+
     def take(self) -> RenderBatch:
         upserts = []
         for render_id in self._dirty:
@@ -2826,9 +2843,10 @@ class TkBackend(ScreenBackend):
             return None
 
         for render_id in frame.removals:
-            item = self.items.pop(render_id, None)
+            item = self.items.get(render_id)
             if item is not None:
                 self.canvas.delete(item)
+                del self.items[render_id]
             self.image_refs.pop(render_id, None)
             self.image_keys.pop(render_id, None)
 
@@ -4072,7 +4090,11 @@ class Screen:
             if self._apply_pending_scene():
                 self._check_open()
             frame = self._render_queue.take()
-            self._active_backend.present(frame)
+            try:
+                self._active_backend.present(frame)
+            except PydrawError:
+                self._render_queue.retry(frame)
+                raise
             self._check_open()
         except BackendTerminated:
             self.exit()

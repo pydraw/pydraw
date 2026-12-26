@@ -26,7 +26,7 @@ class ScreenTest(unittest.TestCase):
         for method, message in [('update', 'process window events'),
                                 ('create_polygon', 'draw this frame')]:
             with self.subTest(method=method):
-                Rectangle(self.screen, 0, 0, 20, 20)
+                box = Rectangle(self.screen, 0, 0, 20, 20)
                 failure = backend.tk.TclError('internal detail')
                 with mock.patch.object(backend.canvas, method, side_effect=failure):
                     with self.assertRaisesRegex(PydrawError, message) as raised:
@@ -36,6 +36,21 @@ class ScreenTest(unittest.TestCase):
                 self.assertFalse(self.screen._updating)
                 self.assertFalse(backend.closed)
                 self.assertTrue(backend.root.winfo_exists())
+                self.screen.update()
+                self.assertIsNotNone(backend.item_for(box._render_id))
+
+    def test_failed_canvas_removal_is_retried(self):
+        backend = self.screen._backend
+        box = Rectangle(self.screen, 0, 0, 20, 20)
+        self.screen.update()
+        item = backend.item_for(box._render_id)
+        box.remove()
+        with mock.patch.object(backend.canvas, 'delete', side_effect=backend.tk.TclError()):
+            with self.assertRaises(PydrawError):
+                self.screen.update()
+        self.assertIn(item, backend.canvas.find_all())
+        self.screen.update()
+        self.assertNotIn(item, backend.canvas.find_all())
 
     def test_user_callback_errors_pass_through_the_tk_loop_unchanged(self):
         backend = self.screen._backend
