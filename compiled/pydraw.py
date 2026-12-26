@@ -5260,7 +5260,7 @@ class Renderable(Object):
         location = Location(self._center(centroid=centroid))
 
         if len(args) != 0:
-            if type(args[0]) is Location or type(args[0]) is tuple:
+            if len(args) == 1 and (type(args[0]) is Location or type(args[0]) is tuple):
                 location.moveto(args[0])
             elif type(args[0]) == float or type(args[0]) is int:
                 if len(args) != 2:
@@ -7054,7 +7054,7 @@ class Image(Renderable):
 
         location = Location(self._center())
         if len(args) != 0:
-            if type(args[0]) is Location or type(args[0]) is tuple:
+            if len(args) == 1 and (type(args[0]) is Location or type(args[0]) is tuple):
                 location.moveto(args[0])
             elif type(args[0]) == float or type(args[0]) is int:
                 if len(args) != 2:
@@ -7702,7 +7702,7 @@ class Text(CustomRenderable):
 
         location = Location(self._center())
         if len(args) != 0:
-            if type(args[0]) is Location or type(args[0]) is tuple:
+            if len(args) == 1 and (type(args[0]) is Location or type(args[0]) is tuple):
                 location.moveto(args[0])
             elif type(args[0]) == float or type(args[0]) is int:
                 if len(args) != 2:

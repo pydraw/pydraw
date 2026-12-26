@@ -526,6 +526,20 @@ class ScreenRenderingTest(unittest.TestCase):
                     line.rotate(90, point=bad_point)
                 self.assertEqual(line.location(), before)
 
+    def test_center_rejects_extra_positional_arguments(self):
+        shapes = (
+            Rectangle(self.screen, 10, 20, 40, 30),
+            Image(self.screen, 'sprite.png', 10, 20, 40, 30),
+            Text(self.screen, 'hello', 10, 20),
+        )
+        for shape in shapes:
+            before = shape.location().clone()
+            for args in ((Location(50, 60), 99), ((50, 60), (70, 80)), (10, 20, 30)):
+                with self.subTest(shape=type(shape).__name__, args=args):
+                    with self.assertRaises(InvalidArgumentError):
+                        shape.center(*args)
+                    self.assertEqual(shape.location(), before)
+
     def test_screen_add_rejects_non_objects_and_foreign_screen_objects(self):
         with mock.patch('pydraw.screen._default_runtime', return_value=RecordingRuntime()):
             other = Screen(320, 200)
