@@ -4240,17 +4240,21 @@ class Screen:
     class Key:
         """A key passed to a keyboard callback.
 
-        String comparisons ignore case, so ``key == 'Left'`` and ``key == 'left'``
-        work equally well. Lists can hold Key objects directly. For a set or
-        dictionary key, use ``str(key)`` to get the lowercase name. Key objects
-        are intentionally unhashable.
+        Key names are normalized to lowercase. String comparisons ignore case,
+        so ``key == 'Left'`` and ``key == 'left'`` work equally well. Lists can
+        hold Key objects directly. For a set or dictionary key, use ``str(key)``
+        to get the lowercase name. Key objects are intentionally unhashable.
         """
 
         def __init__(self, key: str):
-            self._key = key
+            if type(key) is not str:
+                raise InvalidArgumentError(
+                    f'Screen.Key(): expected a string, received {key!r}.'
+                )
+            self._key = key.lower()
 
         def key(self) -> str:
-            """Return the key name, equivalent to ``str(key)``."""
+            """Return the lowercase key name, equivalent to ``str(key)``."""
             return self._key
 
         def __repr__(self):
@@ -4266,11 +4270,11 @@ class Screen:
             return other + str(self)
 
         def __eq__(self, obj) -> bool:
-            """Compare key names exactly with other Keys and ignore case with strings."""
+            """Compare key names case-insensitively with other Keys and strings."""
             if type(obj) is self.__class__:
                 return obj.key() == self.key()
             elif type(obj) is str:
-                return obj.lower() == self.key().lower()
+                return obj.lower() == self.key()
             else:
                 return False
 

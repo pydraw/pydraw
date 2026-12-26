@@ -463,6 +463,21 @@ class ScreenRenderingTest(unittest.TestCase):
                 self.screen.title('Broken')
         self.assertEqual(self.screen.title(), 'Original')
 
+    def test_key_normalizes_case_and_preserves_transitive_equality(self):
+        upper = Screen.Key('Left')
+        lower = Screen.Key('left')
+        self.assertEqual(str(upper), 'left')
+        self.assertEqual(upper.key(), 'left')
+        self.assertEqual(upper, lower)
+        self.assertEqual(upper, 'LEFT')
+        self.assertEqual('Left', upper)
+        self.assertNotEqual(upper, 'right')
+        with self.assertRaises(TypeError):
+            hash(upper)
+        for bad in (None, 1, ['left']):
+            with self.subTest(bad=bad), self.assertRaises(InvalidArgumentError):
+                Screen.Key(bad)
+
     def test_screen_add_rejects_non_objects_and_foreign_screen_objects(self):
         with mock.patch('pydraw.screen._default_runtime', return_value=RecordingRuntime()):
             other = Screen(320, 200)
