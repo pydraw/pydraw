@@ -151,14 +151,9 @@ class Screen:
         return self._active_backend.window_size()
 
     def _dims(self) -> tuple:
-        """
-        Returns the (width, height) of the CANVAS, memoized. The cache is cleared
-        by the <Configure> binding installed in __init__ whenever the canvas is
-        resized, so this stays correct for resizable/fullscreen windows too.
-        :return: a (width, height) tuple
-        """
+        """Return the last known canvas dimensions, including during Scene.stop()."""
 
-        return self._active_backend.canvas_size()
+        return self._backend.canvas_size()
 
     def width(self) -> int:
         """Return the width of the drawing canvas in pixels."""

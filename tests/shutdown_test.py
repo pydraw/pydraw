@@ -80,6 +80,7 @@ def exercise(case):
         screen.loop()
         raise AssertionError('returned from the failed loop')
     protocol = root.protocol('WM_DELETE_WINDOW')
+    canvas_size = screen.width(), screen.height()
     stops = []
 
     def close_window():
@@ -122,8 +123,9 @@ def exercise(case):
                 self.image.next()
 
         def stop(self):
-            stops.append(self)
+            size = screen.width(), screen.height()
             self.box.remove()
+            stops.append((self, size))
 
     scene = Drawing()
     screen.scene(scene)
@@ -143,6 +145,8 @@ def exercise(case):
             root.after(50, close_window)
             getattr(screen, case)('Closing automatically')
         elif case == 'repeat':
+            # A resize can invalidate the cache just before shutdown.
+            backend._canvas_size = None
             backend.close()
             backend.close()
             screen.update()
@@ -157,8 +161,8 @@ def exercise(case):
             while True:
                 screen.update()
     except SystemExit as error:
-        if error.code != 0 or not backend.closed or stops != [scene]:
-            raise AssertionError((case, error.code, backend.closed, len(stops)))
+        if error.code != 0 or not backend.closed or stops != [(scene, canvas_size)]:
+            raise AssertionError((case, error.code, backend.closed, stops))
         if screen.scene() or scene.screen() or screen._pending_scene or screen.registry:
             raise AssertionError('shutdown left an active scene or handlers')
         if backend._scheduled_frame is not None or backend.events:

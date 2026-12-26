@@ -2512,7 +2512,7 @@ class ScreenBackend(metaclass=ABCMeta):
 
     @abstractmethod
     def canvas_size(self):
-        """Return the drawable width and height."""
+        """Return the drawable width and height, using the last known size after closure."""
         raise NotImplementedError
 
     @abstractmethod
@@ -3172,6 +3172,9 @@ class TkBackend(ScreenBackend):
     def canvas_size(self):
         if self._canvas_size is not None:
             return self._canvas_size
+        if self.closed:
+            # A resize may have invalidated the cache before Tk closed.
+            return self.width, self.height
         try:
             width = self.canvas.winfo_width()
             height = self.canvas.winfo_height()
@@ -3506,14 +3509,9 @@ class Screen:
         return self._active_backend.window_size()
 
     def _dims(self) -> tuple:
-        """
-        Returns the (width, height) of the CANVAS, memoized. The cache is cleared
-        by the <Configure> binding installed in __init__ whenever the canvas is
-        resized, so this stays correct for resizable/fullscreen windows too.
-        :return: a (width, height) tuple
-        """
+        """Return the last known canvas dimensions, including during Scene.stop()."""
 
-        return self._active_backend.canvas_size()
+        return self._backend.canvas_size()
 
     def width(self) -> int:
         """Return the width of the drawing canvas in pixels."""

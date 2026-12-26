@@ -70,7 +70,7 @@ class ScreenBackend(metaclass=ABCMeta):
 
     @abstractmethod
     def canvas_size(self):
-        """Return the drawable width and height."""
+        """Return the drawable width and height, using the last known size after closure."""
         raise NotImplementedError
 
     @abstractmethod

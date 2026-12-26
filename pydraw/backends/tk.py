@@ -504,6 +504,9 @@ class TkBackend(ScreenBackend):
     def canvas_size(self):
         if self._canvas_size is not None:
             return self._canvas_size
+        if self.closed:
+            # A resize may have invalidated the cache before Tk closed.
+            return self.width, self.height
         try:
             width = self.canvas.winfo_width()
             height = self.canvas.winfo_height()
