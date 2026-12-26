@@ -354,6 +354,26 @@ class TkBackend(ScreenBackend):
                 f"{caller}: no file found at '{source}'. Check the file path."
             )
 
+    @staticmethod
+    def _open_pil_image(PILImage, source, caller, read):
+        try:
+            with PILImage.open(source) as original:
+                return read(original)
+        except PydrawError:
+            raise
+        except PILImage.DecompressionBombError:
+            raise UnsupportedError(
+                f"{caller}: '{source}' exceeds Pillow's image size limit. Use a smaller image."
+            ) from None
+        except PermissionError:
+            raise InvalidArgumentError(
+                f"{caller}: permission denied reading '{source}'."
+            ) from None
+        except (OSError, ValueError, SyntaxError, EOFError):
+            raise InvalidArgumentError(
+                f"{caller}: cannot read '{source}'. The image may be damaged or in an unsupported format."
+            ) from None
+
     def _load_photo(self, source, extension, caller):
         """Load an unmodified image without retaining it in the sprite cache."""
         try:
@@ -362,14 +382,12 @@ class TkBackend(ScreenBackend):
                 return self.tk.PhotoImage(master=self.root, file=source)
 
             from PIL import Image as PILImage, ImageTk
-            try:
-                with PILImage.open(source) as original:
-                    image = original.convert('RGBA')
-            except PILImage.DecompressionBombError:
-                raise UnsupportedError(
-                    f"{caller}: '{source}' exceeds Pillow's image size limit. Use a smaller image."
-                ) from None
+            image = self._open_pil_image(
+                PILImage, source, caller, lambda original: original.convert('RGBA')
+            )
             return ImageTk.PhotoImage(image=image, master=self.root)
+        except PydrawError:
+            raise
         except ImportError:
             raise UnsupportedError(
                 f"{caller}: '{source}' requires Pillow. Install it with 'pip install pillow'."
@@ -417,7 +435,7 @@ class TkBackend(ScreenBackend):
                 'Image rendering modifications require Pillow on the Tk backend.'
             )
 
-        with PILImage.open(node.source) as original:
+        def decode(original):
             if node.frame >= 0:
                 try:
                     original.seek(node.frame)
@@ -427,7 +445,9 @@ class TkBackend(ScreenBackend):
                             node.frame, node.source,
                         )
                     )
-            image = original.convert('RGBA')
+            return original.convert('RGBA')
+
+        image = self._open_pil_image(PILImage, node.source, 'Image()', decode)
 
         if flip_x:
             image = ImageOps.flip(image)
@@ -612,17 +632,18 @@ class TkBackend(ScreenBackend):
             raise UnsupportedError(
                 'Pillow is required for formats other than PNG, GIF, PPM, and PGM.'
             )
-        with PILImage.open(source) as image:
-            return image.size
+        return self._open_pil_image(PILImage, source, 'Image()', lambda image: image.size)
 
     def image_frames(self, source):
+        self._require_image_file(source, 'Image.load()')
         try:
             from PIL import Image as PILImage
         except ImportError:
             raise UnsupportedError('Animated image control requires Pillow.')
 
-        with PILImage.open(source) as image:
-            frames = getattr(image, 'n_frames', 1)
+        frames = self._open_pil_image(
+            PILImage, source, 'Image.load()', lambda image: getattr(image, 'n_frames', 1)
+        )
         if frames <= 1:
             raise PydrawError('Image#load(): image is not animated.')
         return frames

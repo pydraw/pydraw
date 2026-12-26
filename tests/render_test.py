@@ -703,5 +703,49 @@ class TkGroupTranslationTest(unittest.TestCase):
         backend.canvas.addtag_withtag.assert_called_with('pydraw_compound_0', 33)
 
 
+class TkImageErrorTest(unittest.TestCase):
+
+    def test_corrupt_and_oversized_non_native_images_raise_pydraw_errors(self):
+        import importlib.util
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        if not importlib.util.find_spec('PIL'):
+            self.skipTest('Pillow not installed')
+
+        from PIL import Image as PILImage
+        from pydraw.errors import UnsupportedError
+
+        backend = object.__new__(TkBackend)
+        backend.source_images = {}
+
+        with TemporaryDirectory() as directory:
+            bad = Path(directory) / 'broken.jpg'
+            bad.write_bytes(b'not a jpeg')
+
+            with self.assertRaises(InvalidArgumentError) as err:
+                backend.measure_image(str(bad))
+            self.assertIn(str(bad), str(err.exception))
+
+            with self.assertRaises(InvalidArgumentError) as err:
+                backend.image_frames(str(bad))
+            self.assertIn(str(bad), str(err.exception))
+
+            good = Path(directory) / 'ok.jpg'
+            PILImage.new('RGB', (12, 8), 'red').save(good)
+            with mock.patch.object(PILImage, 'MAX_IMAGE_PIXELS', 1):
+                with self.assertRaisesRegex(UnsupportedError, 'size limit'):
+                    backend.measure_image(str(good))
+
+            # Truncated JPEG can still expose a header to measure_image and fail during decode.
+            good.write_bytes(good.read_bytes()[:-8])
+            node = ImageNode(
+                1, str(good), (0, 0), 24, 16, 0, None, 123, None, True, False, False, -1, True
+            )
+            with self.assertRaises(InvalidArgumentError) as err:
+                backend._build_image(node)
+            self.assertIn(str(good), str(err.exception))
+
+
 if __name__ == '__main__':
     unittest.main()
