@@ -444,15 +444,16 @@ class CompoundObject(Object):
         return self._collision_tree
 
     def front(self) -> None:
-        """
-        Brings the compound object to the front of the Screen
-        (Imagine moving forward on the Z axis)
-
-        :return: None
-        """
-
-        for obj in self._objects.values():
-            obj.front()
+        """Bring the group in front of other objects, preserving its current stacking order."""
+        leaves, _ = self._transform_members()
+        groups = {}
+        for obj in leaves:
+            if type(obj).front is Object.front:
+                groups.setdefault(obj._screen, []).append(obj._render_id)
+            else:
+                obj.front()
+        for screen, render_ids in groups.items():
+            screen._render_queue.front_group(render_ids)
 
     def back(self) -> None:
         """Send the group behind other objects, preserving its current stacking order."""

@@ -506,6 +506,29 @@ class CompoundObjectTest(unittest.TestCase):
         group.back()
         check_order(c, a, b, outside)
 
+    def test_front_preserves_live_order_for_nested_and_shared_children(self):
+        s = self.screen
+        a, b, pair = self._pair()
+        c = Rectangle(s, 0, 0, 20, 20)
+        outside = Rectangle(s, 0, 0, 20, 20)
+        group = CompoundObject(c, pair, b)
+
+        def check_order(*objects):
+            s.update()
+            self.assertEqual(list(s._backend.nodes), [obj._render_id for obj in objects])
+
+        check_order(a, b, c, outside)
+        group.front()
+        check_order(outside, a, b, c)
+        a.front()
+        check_order(outside, b, c, a)
+        outside.front()
+        group.front()
+        check_order(outside, b, c, a)
+        c.back()
+        group.front()
+        check_order(outside, c, b, a)
+
     def test_group_back_respects_front_queued_before_creation_and_readding(self):
         s = self.screen
         a = Rectangle(s, 0, 0, 10, 10)

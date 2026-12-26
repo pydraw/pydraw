@@ -146,15 +146,25 @@ class RenderQueue:
         for key in self._fronts:
             stack.move_to_end(key)
 
-    def back_group(self, render_ids) -> None:
-        """Lower the topmost member first so each member keeps its relative position."""
+    def _preview_stack(self):
         # Preview pending changes without committing them before take().
         stack = self._stack
         if self._fronts or self._backs or self._removals or len(stack) != len(self._sources):
             stack = stack.copy()
             self._apply_stacking(stack)
+        return stack
+
+    def front_group(self, render_ids) -> None:
+        """Raise the bottommost member first so each member keeps its relative position."""
         members = set(render_ids)
-        for render_id in reversed(stack):
+        for render_id in self._preview_stack():
+            if render_id in members:
+                self.front(render_id)
+
+    def back_group(self, render_ids) -> None:
+        """Lower the topmost member first so each member keeps its relative position."""
+        members = set(render_ids)
+        for render_id in reversed(self._preview_stack()):
             if render_id in members:
                 self.back(render_id)
 

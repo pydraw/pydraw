@@ -2363,15 +2363,25 @@ class RenderQueue:
         for key in self._fronts:
             stack.move_to_end(key)
 
-    def back_group(self, render_ids) -> None:
-        """Lower the topmost member first so each member keeps its relative position."""
+    def _preview_stack(self):
         # Preview pending changes without committing them before take().
         stack = self._stack
         if self._fronts or self._backs or self._removals or len(stack) != len(self._sources):
             stack = stack.copy()
             self._apply_stacking(stack)
+        return stack
+
+    def front_group(self, render_ids) -> None:
+        """Raise the bottommost member first so each member keeps its relative position."""
         members = set(render_ids)
-        for render_id in reversed(stack):
+        for render_id in self._preview_stack():
+            if render_id in members:
+                self.front(render_id)
+
+    def back_group(self, render_ids) -> None:
+        """Lower the topmost member first so each member keeps its relative position."""
+        members = set(render_ids)
+        for render_id in reversed(self._preview_stack()):
             if render_id in members:
                 self.back(render_id)
 
@@ -8918,15 +8928,16 @@ class CompoundObject(Object):
         return self._collision_tree
 
     def front(self) -> None:
-        """
-        Brings the compound object to the front of the Screen
-        (Imagine moving forward on the Z axis)
-
-        :return: None
-        """
-
-        for obj in self._objects.values():
-            obj.front()
+        """Bring the group in front of other objects, preserving its current stacking order."""
+        leaves, _ = self._transform_members()
+        groups = {}
+        for obj in leaves:
+            if type(obj).front is Object.front:
+                groups.setdefault(obj._screen, []).append(obj._render_id)
+            else:
+                obj.front()
+        for screen, render_ids in groups.items():
+            screen._render_queue.front_group(render_ids)
 
     def back(self) -> None:
         """Send the group behind other objects, preserving its current stacking order."""
