@@ -6058,6 +6058,25 @@ class CustomPolygon(CustomRenderable):
                  fill: bool = True,
                  rotation: float = 0,
                  visible: bool = True):
+        verify(screen, Screen, color, Color, border, Color, fill, bool,
+               rotation, (float, int), visible, bool)
+        if any(value is None for value in (screen, color, fill, rotation, visible)):
+            raise InvalidArgumentError(
+                'CustomPolygon(): screen, color, fill, rotation, and visible cannot be None.'
+            )
+        if not isinstance(vertices, (list, tuple)) or len(vertices) < 3:
+            raise InvalidArgumentError(
+                'CustomPolygon(): expected at least three vertices.'
+            )
+
+        real_vertices = []
+        for vertex in vertices:
+            if type(vertex) is not Location and type(vertex) is not tuple:
+                raise InvalidArgumentError(
+                    'CustomPolygon(): each vertex must be a Location or (x, y) tuple.'
+                )
+            real_vertices.append(Location(vertex))
+
         self._screen = screen
         self._color = color
         self._border = border if border is not None else Color.NONE
@@ -6066,30 +6085,10 @@ class CustomPolygon(CustomRenderable):
         self._angle = rotation
         self._visible = visible
 
-        if len(vertices) < 3:
-            raise InvalidArgumentError(
-                'CustomPolygon(): expected at least three vertices.'
-            )
-
-        xmin = vertices[0][0]
-        xmax = vertices[0][0]
-        ymin = vertices[0][1]
-        ymax = vertices[0][1]
-
-        real_vertices = []
-        for vertex in vertices:
-            new_vertex = Location(vertex[0], vertex[1])
-            real_vertices.append(new_vertex)
-
-            if new_vertex.x() < xmin:
-                xmin = new_vertex.x()
-            if new_vertex.x() > xmax:
-                xmax = new_vertex.x()
-
-            if new_vertex.y() < ymin:
-                ymin = new_vertex.y()
-            if new_vertex.y() > ymax:
-                ymax = new_vertex.y()
+        xmin = min(vertex.x() for vertex in real_vertices)
+        xmax = max(vertex.x() for vertex in real_vertices)
+        ymin = min(vertex.y() for vertex in real_vertices)
+        ymax = max(vertex.y() for vertex in real_vertices)
 
         self._vertices = real_vertices
         self._current_vertices = [vertex.clone() for vertex in real_vertices]
@@ -7504,7 +7503,7 @@ class Text(CustomRenderable):
         if align is not None:
             verify(align, str)
             if align.lower() not in self._aligns:
-                raise PydrawError(
+                raise InvalidArgumentError(
                     f"Text#align(): expected 'left', 'center', or 'right'; received '{align}'."
                 )
 
@@ -7928,7 +7927,9 @@ class Line(Object):
             elif len(args) == 2 and all(type(arg) is float or type(arg) is int for arg in args):
                 self._pos1 = Location(args[0], args[1])
             else:
-                raise TypeError('Incorrect Argumentation: Requires either a location, tuple, or two numbers.')
+                raise InvalidArgumentError(
+                    'Line#pos1(): expected a Location, (x, y) tuple, or two numbers.'
+                )
 
             self._update_angle()
             self._invalidate_render()
@@ -7957,7 +7958,9 @@ class Line(Object):
             elif len(args) == 2 and all(type(arg) is float or type(arg) is int for arg in args):
                 self._pos2 = Location(args[0], args[1])
             else:
-                raise TypeError('Incorrect Argumentation: Requires either a location, tuple, or two numbers.')
+                raise InvalidArgumentError(
+                    'Line#pos2(): expected a Location, (x, y) tuple, or two numbers.'
+                )
 
             self._update_angle()
             self._invalidate_render()
@@ -8055,7 +8058,7 @@ class Line(Object):
         elif not args and kwargs:
             first, second = self._pos1.clone(), self._pos2.clone()
         else:
-            raise TypeError('Line#moveto(): expected two points or four coordinates.')
+            raise InvalidArgumentError('Line#moveto(): expected two points or four coordinates.')
 
         for key, value in kwargs.items():
             key = key.lower()
@@ -8595,6 +8598,8 @@ class CompoundObject(Object):
 
         self._ensure_bounds()
         if x is not None:
+            if type(x) not in (int, float):
+                raise InvalidArgumentError(f'CompoundObject#x(): expected a number, received {x!r}.')
             dx = x - self._location.x()
             self.move(dx=dx)
 
@@ -8610,6 +8615,8 @@ class CompoundObject(Object):
 
         self._ensure_bounds()
         if y is not None:
+            if type(y) not in (int, float):
+                raise InvalidArgumentError(f'CompoundObject#y(): expected a number, received {y!r}.')
             dy = y - self._location.y()
             self.move(dy=dy)
 
@@ -8803,6 +8810,8 @@ class CompoundObject(Object):
         """
 
         if angle is not None:
+            if type(angle) not in (int, float):
+                raise InvalidArgumentError(f'CompoundObject#rotation(): expected a number, received {angle!r}.')
             self.rotate(angle - self._angle)
 
         return self._angle

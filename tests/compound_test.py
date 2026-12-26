@@ -606,6 +606,14 @@ class CompoundObjectTest(unittest.TestCase):
         comp.rotation(45)
         self.assertAlmostEqual(comp.rotation(), 45)
 
+    def test_numeric_setters_reject_invalid_values(self):
+        _, _, comp = self._pair()
+        for method in (comp.x, comp.y, comp.rotation):
+            for bad in ('10', True, (1, 2)):
+                with self.subTest(method=method.__name__, value=bad):
+                    with self.assertRaises(InvalidArgumentError):
+                        method(bad)
+
     def test_polygon_vertices_follow_the_group_pivot(self):
         regular = Polygon(self.screen, 5, 12, 22, 40, 35)
         custom = CustomPolygon(self.screen, [(12, 22), (52, 22), (12, 57)])

@@ -625,6 +625,18 @@ class CustomPolygonTest(unittest.TestCase):
     def test_too_few_vertices(self):
         self.assertRaises(InvalidArgumentError, CustomPolygon, self.screen, [(0, 0), (1, 1)])
 
+    def test_malformed_vertices_and_invalid_style_fail_before_registration(self):
+        before = self.screen.objects()
+        for vertices in (None, 42, [(1,), (2, 3), (4, 5)], [(1, 2, 3), (2, 3), (4, 5)],
+                         ['bad', (2, 3), (4, 5)]):
+            with self.subTest(vertices=vertices):
+                with self.assertRaises(InvalidArgumentError):
+                    CustomPolygon(self.screen, vertices)
+                self.assertEqual(self.screen.objects(), before)
+        with self.assertRaises(InvalidArgumentError):
+            CustomPolygon(self.screen, list(self.SQUARE), color='red')
+        self.assertEqual(self.screen.objects(), before)
+
     def test_move_forms(self):
         p = self.make()
         p.move(10, 20)                       # two numbers

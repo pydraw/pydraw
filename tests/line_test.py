@@ -188,12 +188,13 @@ class LineTest(unittest.TestCase):
     def test_endpoints_reject_bad_input(self):
         line = Line(self.screen, 0, 0, 10, 0)
         # Non-numeric pair is rejected at the guard (previously slipped through).
-        self.assertRaises(TypeError, line.pos1, 'a', 'b')
-        self.assertRaises(TypeError, line.pos2, 'a', 'b')
+        self.assertRaises(InvalidArgumentError, line.pos1, 'a', 'b')
+        self.assertRaises(InvalidArgumentError, line.pos2, 'a', 'b')
         # Two tuples is not a valid endpoint form (previously the 2nd was
         # silently dropped due to an operator-precedence bug).
-        self.assertRaises(TypeError, line.pos1, (1, 2), (3, 4))
-        self.assertRaises(TypeError, line.pos2, (1, 2), (3, 4))
+        self.assertRaises(InvalidArgumentError, line.pos1, (1, 2), (3, 4))
+        self.assertRaises(InvalidArgumentError, line.pos2, (1, 2), (3, 4))
+        self.assertRaises(InvalidArgumentError, line.moveto, 'bad')
 
     def test_lookat_reject_bad_input(self):
         line = Line(self.screen, 0, 0, 10, 0)

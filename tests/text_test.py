@@ -124,7 +124,7 @@ class TextMethodTest(unittest.TestCase):
     def test_align_valid_and_invalid(self):
         self.text.align('right')
         self.assertEqual(self.text.align(), 'right')
-        self.assertRaises(PydrawError, self.text.align, 'sideways')
+        self.assertRaises(InvalidArgumentError, self.text.align, 'sideways')
 
     def test_style_toggles(self):
         for setter, getter in (('bold', self.text.bold), ('italic', self.text.italic),

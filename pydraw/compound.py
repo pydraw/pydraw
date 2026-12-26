@@ -129,6 +129,8 @@ class CompoundObject(Object):
 
         self._ensure_bounds()
         if x is not None:
+            if type(x) not in (int, float):
+                raise InvalidArgumentError(f'CompoundObject#x(): expected a number, received {x!r}.')
             dx = x - self._location.x()
             self.move(dx=dx)
 
@@ -144,6 +146,8 @@ class CompoundObject(Object):
 
         self._ensure_bounds()
         if y is not None:
+            if type(y) not in (int, float):
+                raise InvalidArgumentError(f'CompoundObject#y(): expected a number, received {y!r}.')
             dy = y - self._location.y()
             self.move(dy=dy)
 
@@ -337,6 +341,8 @@ class CompoundObject(Object):
         """
 
         if angle is not None:
+            if type(angle) not in (int, float):
+                raise InvalidArgumentError(f'CompoundObject#rotation(): expected a number, received {angle!r}.')
             self.rotate(angle - self._angle)
 
         return self._angle
