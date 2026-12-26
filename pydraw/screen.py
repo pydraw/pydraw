@@ -83,8 +83,8 @@ class Screen:
 
         if title is not None:
             verify(title, str)
-            self._title = title
             self._active_backend.set_title(title)
+            self._title = title
 
         return self._title
 

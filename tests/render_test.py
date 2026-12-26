@@ -450,6 +450,13 @@ class ScreenRenderingTest(unittest.TestCase):
         self.screen.reset()
         self.assertEqual(self.backend.background, (0, 0, 255))
 
+    def test_failed_title_change_preserves_previous_title(self):
+        self.screen.title('Original')
+        with mock.patch.object(self.backend, 'set_title', side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                self.screen.title('Broken')
+        self.assertEqual(self.screen.title(), 'Original')
+
     def test_screen_add_rejects_non_objects_and_foreign_screen_objects(self):
         with mock.patch('pydraw.screen._default_runtime', return_value=RecordingRuntime()):
             other = Screen(320, 200)
