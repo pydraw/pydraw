@@ -6248,11 +6248,7 @@ class CustomPolygon(CustomRenderable):
         if angle_diff == 0:
             return
 
-        self._angle += angle_diff
-
-        if self._angle >= 360:
-            self._angle = self._angle % 360
-
+        self._angle = (self._angle + angle_diff) % 360
         self._update_coords()
 
     def rotation(self, angle: float = None) -> float:
@@ -6267,12 +6263,12 @@ class CustomPolygon(CustomRenderable):
             verify(angle, (float, int))
 
             if angle % 360 == self._angle % 360:
-                return self._angle
+                return self._angle % 360
 
             self._angle = angle
             self._update_coords()
 
-        return self._angle
+        return self._angle % 360
 
     def _center(self, move_to: Location = None, centroid: bool = False) -> Location:
         if not centroid:
@@ -7616,14 +7612,14 @@ class Text(CustomRenderable):
             self._angle = rotation
             self._invalidate_render()
 
-        return self._angle
+        return self._angle % 360
 
     def rotate(self, angle_diff: float = 0) -> None:
         """
         Rotate the angle of the text by a difference, in degrees
 
         :param angle_diff: the angle difference to rotate by
-        :return: Nonea
+        :return: None
         """
 
         verify(angle_diff, (float, int))

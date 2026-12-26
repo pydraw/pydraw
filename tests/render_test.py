@@ -540,6 +540,18 @@ class ScreenRenderingTest(unittest.TestCase):
                         shape.center(*args)
                     self.assertEqual(shape.location(), before)
 
+    def test_custom_polygon_and_text_wrap_rotation_consistently(self):
+        poly = CustomPolygon(self.screen, [(0, 0), (20, 0), (10, 20)])
+        text = Text(self.screen, 'hello', 10, 20)
+        for obj in (poly, text):
+            with self.subTest(obj=type(obj).__name__):
+                self.assertEqual(obj.rotation(-10), 350)
+                self.assertEqual(obj.rotation(), 350)
+                obj.rotate(25)
+                self.assertEqual(obj.rotation(), 15)
+                self.assertEqual(obj.rotation(735), 15)
+                self.assertEqual(obj.transform()[2], 15)
+
     def test_screen_add_rejects_non_objects_and_foreign_screen_objects(self):
         with mock.patch('pydraw.screen._default_runtime', return_value=RecordingRuntime()):
             other = Screen(320, 200)
