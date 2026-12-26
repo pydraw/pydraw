@@ -6,6 +6,7 @@ from unittest import mock
 from pydraw import Screen, Color, Location, Rectangle
 from pydraw.backends.tk import TkBackend
 from pydraw.errors import InvalidArgumentError, PydrawError
+from pydraw.events import InputEvent
 from pydraw.render import RenderBatch
 
 
@@ -19,6 +20,42 @@ class ScreenTest(unittest.TestCase):
         self.screen.reset()
         self.screen.color(Color('white'))
         self.screen.title('Custom Name')
+
+    def test_live_tk_failures_keep_the_window_open_and_preserve_debug_details(self):
+        backend = self.screen._backend
+        for method, message in [('update', 'process window events'),
+                                ('create_polygon', 'draw this frame')]:
+            with self.subTest(method=method):
+                Rectangle(self.screen, 0, 0, 20, 20)
+                failure = backend.tk.TclError('internal detail')
+                with mock.patch.object(backend.canvas, method, side_effect=failure):
+                    with self.assertRaisesRegex(PydrawError, message) as raised:
+                        self.screen.update()
+                self.assertIs(raised.exception.__context__, failure)
+                self.assertTrue(raised.exception.__suppress_context__)
+                self.assertFalse(self.screen._updating)
+                self.assertFalse(backend.closed)
+                self.assertTrue(backend.root.winfo_exists())
+
+    def test_user_callback_errors_pass_through_the_tk_loop_unchanged(self):
+        backend = self.screen._backend
+        failure = backend.tk.TclError('from student code')
+
+        def keydown(key):
+            raise failure
+
+        self.screen.registry['keydown'] = keydown
+        backend.events.append(InputEvent('keydown', None, None, 'a'))
+        timer = backend.root.after(1000, backend.root.quit)
+        try:
+            with self.assertRaises(backend.tk.TclError) as raised:
+                self.screen.loop()
+            self.assertIs(raised.exception, failure)
+            self.assertFalse(backend.closed)
+            self.assertIsNone(backend._scheduled_frame)
+        finally:
+            backend.root.after_cancel(timer)
+            self.screen.registry.clear()
 
     def test_title_and_color_round_trip_to_tk(self):
         self.screen.title('Updated Name')

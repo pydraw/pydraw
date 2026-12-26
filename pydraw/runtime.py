@@ -149,7 +149,7 @@ class RuntimeAlreadyConfiguredError(RuntimeError):
 
 
 class BackendTerminated(RuntimeError):
-    """Raised when a backend can no longer process frames or events."""
+    """Signal confirmed window closure. Live rendering failures must propagate separately."""
 
 
 _runtime = None

@@ -155,7 +155,7 @@ class Screen:
         Returns the (width, height) of the CANVAS, memoized. The cache is cleared
         by the <Configure> binding installed in __init__ whenever the canvas is
         resized, so this stays correct for resizable/fullscreen windows too.
-        :return: a (width, height) tuple, or (-1, -1) while tkinter is shutting down
+        :return: a (width, height) tuple
         """
 
         return self._active_backend.canvas_size()
@@ -257,7 +257,6 @@ class Screen:
             response = self._active_backend.prompt(text, title)
         except BackendTerminated:
             self.exit()
-        self._check_open()
         self._active_backend.listen()
         return response
 
@@ -805,10 +804,8 @@ class Screen:
 
     def exit(self) -> None:
         """
-        Called at the end of pydraw programs as an event for successful program execution and termination.
-        To keep a program open, use Screen.loop().
-
-        :return: None
+        Stop the active Scene, close the window and raise ``SystemExit(0)``.
+        Closing the Tk window during ``update()`` or ``loop()`` has the same effect.
         """
 
         # Prevent queued Tk events from reaching callbacks while the canvas and

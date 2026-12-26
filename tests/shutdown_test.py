@@ -10,13 +10,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ShutdownTest(unittest.TestCase):
+    def run_child(self, name):
+        return subprocess.run(
+            [sys.executable, '-m', 'tests.shutdown_test', name],
+            cwd=ROOT, capture_output=True, text=True, timeout=15,
+        )
+
     def run_case(self, name):
         for attempt in range(max(1, int(os.environ.get('PYDRAW_SHUTDOWN_REPEATS', '1')))):
             with self.subTest(case=name, attempt=attempt + 1):
-                result = subprocess.run(
-                    [sys.executable, '-m', 'tests.shutdown_test', name],
-                    cwd=ROOT, capture_output=True, text=True, timeout=15,
-                )
+                result = self.run_child(name)
                 self.assertEqual((result.returncode, result.stdout, result.stderr),
                                  (0, '', ''), result.stdout + result.stderr)
 
@@ -52,6 +55,15 @@ class ShutdownTest(unittest.TestCase):
     def test_gif_and_live_drawing(self):
         self.run_case('animation')
 
+    def test_live_render_error_is_reported_once(self):
+        result = self.run_child('failure')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, '')
+        self.assertEqual(result.stderr.count('Traceback (most recent call last)'), 1, result.stderr)
+        self.assertIn('PydrawError: pyDraw could not draw this frame.', result.stderr)
+        self.assertNotIn('TclError', result.stderr)
+        self.assertNotIn('Exception in Tkinter callback', result.stderr)
+
 
 def exercise(case):
     from pydraw import Color, Image, Rectangle, Scene, Screen
@@ -61,6 +73,12 @@ def exercise(case):
     backend = screen._backend
     root = backend.root
     screen.update()
+    if case == 'failure':
+        # An invalid canvas command with a live root produces a real TclError.
+        Rectangle(screen, 0, 0, 40, 40)
+        backend.canvas.destroy()
+        screen.loop()
+        raise AssertionError('returned from the failed loop')
     protocol = root.protocol('WM_DELETE_WINDOW')
     stops = []
 

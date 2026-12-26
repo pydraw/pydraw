@@ -79,7 +79,14 @@ class TkBackend(ScreenBackend):
                 self.root.after_cancel(handle)
             except self.tk.TclError:
                 if not self.closed:
-                    raise
+                    self._tk_failure('cancel a scheduled frame')
+
+    def _tk_failure(self, action):
+        # A TclError alone says nothing about window lifetime. Keep Tk's
+        # exception available via __context__ without printing a second traceback.
+        if self.closed:
+            raise BackendTerminated() from None
+        raise PydrawError(f'pyDraw could not {action}.') from None
 
     def _configure(self, event):
         self._canvas_size = None
@@ -91,8 +98,8 @@ class TkBackend(ScreenBackend):
         try:
             if not self.running:
                 self.canvas.update()
-        except self.tk.TclError as error:
-            raise BackendTerminated() from error
+        except self.tk.TclError:
+            self._tk_failure('process window events')
         if self.closed:
             raise BackendTerminated()
         events = tuple(self.events)
@@ -154,8 +161,8 @@ class TkBackend(ScreenBackend):
             raise BackendTerminated()
         try:
             return self._present(frame)
-        except self.tk.TclError as error:
-            raise BackendTerminated() from error
+        except self.tk.TclError:
+            self._tk_failure('draw this frame')
 
     def _present(self, frame):
         # A group can be collected on any thread. Only touch Tk here, even
@@ -500,7 +507,7 @@ class TkBackend(ScreenBackend):
             width = self.canvas.winfo_width()
             height = self.canvas.winfo_height()
         except self.tk.TclError:
-            return -1, -1
+            self._tk_failure('measure the canvas')
         if width > 1 and height > 1:
             self._canvas_size = (width, height)
             self.width = width
@@ -511,7 +518,7 @@ class TkBackend(ScreenBackend):
         try:
             return self.root.winfo_width(), self.root.winfo_height()
         except self.tk.TclError:
-            return -1, -1
+            self._tk_failure('measure the window')
 
     def resize(self, width, height):
         self.canvas.configure(width=width, height=height)
@@ -528,20 +535,18 @@ class TkBackend(ScreenBackend):
     def alert(self, text, title, accept_text, cancel_text):
         from tkinter.simpledialog import SimpleDialog
 
-        dialog = SimpleDialog(
-            self.root,
-            text=text,
-            buttons=[accept_text, cancel_text],
-            default=0,
-            cancel=1,
-            title=title,
-        )
         try:
+            dialog = SimpleDialog(
+                self.root,
+                text=text,
+                buttons=[accept_text, cancel_text],
+                default=0,
+                cancel=1,
+                title=title,
+            )
             return dialog.go() == 0
         except self.tk.TclError:
-            if not self.closed:
-                raise
-            raise BackendTerminated() from None
+            self._tk_failure('display the alert')
 
     def prompt(self, text, title):
         from tkinter.simpledialog import askstring
@@ -549,9 +554,7 @@ class TkBackend(ScreenBackend):
         try:
             return askstring(title, text, parent=self.root)
         except self.tk.TclError:
-            if not self.closed:
-                raise
-            raise BackendTerminated() from None
+            self._tk_failure('display the prompt')
 
     def grab(self, filename):
         try:
@@ -629,6 +632,12 @@ class TkBackend(ScreenBackend):
         failure = None
         next_frame_time = time.perf_counter()
 
+        def schedule(delay):
+            try:
+                self._scheduled_frame = self.root.after(delay, tick)
+            except self.tk.TclError:
+                self._tk_failure('schedule the next frame')
+
         def tick():
             nonlocal failure, next_frame_time
             self._scheduled_frame = None
@@ -643,18 +652,18 @@ class TkBackend(ScreenBackend):
                 if now - next_frame_time > frame_duration:
                     next_frame_time = now
                 delay_ms = max(1, math.ceil((next_frame_time - now) * 1000))
-                self._scheduled_frame = self.root.after(delay_ms, tick)
+                schedule(delay_ms)
             except BaseException as error:
                 # Re-raise outside Tk's callback wrapper with the original traceback.
                 failure = error
                 self.root.quit()
 
-        self._scheduled_frame = self.root.after(1, tick)
+        schedule(1)
         self.running = True
         try:
             self.root.mainloop()
-        except self.tk.TclError as error:
-            raise BackendTerminated() from error
+        except self.tk.TclError:
+            self._tk_failure('run the window event loop')
         finally:
             self.running = False
             self._cancel_frame()
