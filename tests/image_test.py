@@ -94,6 +94,20 @@ class ImageConstructorTest(unittest.TestCase):
         self.assertEqual(img.width(), 70)
         self.assertEqual(img.height(), 30)
 
+    def test_positional_float_rotation_and_invalid_keyword_validation(self):
+        img = Image(self.screen, PNG, 10, 20, 60, 40, Color('magenta'), Color('green'), 12.5, False)
+        self.assertEqual(img.rotation(), 12.5)
+        img = Image(self.screen, PNG, Location(10, 20), 60, 40, Color('magenta'), Color('green'), 12.5, False)
+        self.assertEqual(img.rotation(), 12.5)
+
+        before = self.screen.objects()
+        for kwargs in (dict(color='red'), dict(border='blue'), dict(rotation='90'),
+                       dict(rotation=None), dict(visible='no'), dict(visible=None)):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(InvalidArgumentError):
+                    Image(self.screen, PNG, 10, 20, 60, 40, **kwargs)
+                self.assertEqual(self.screen.objects(), before)
+
     def test_natural_size(self):
         # Omitting width/height falls back to the image's own dimensions.
         img = Image(self.screen, PNG)

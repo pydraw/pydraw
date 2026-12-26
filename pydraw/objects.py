@@ -523,6 +523,12 @@ class Renderable(Object):
                  rotation: float = 0,
                  visible: bool = True,
                  location: Location = None):
+        verify(width, (float, int), height, (float, int), color, Color, border, Color,
+               fill, bool, rotation, (float, int), visible, bool)
+        if any(value is None for value in (width, height, color, fill, rotation, visible)):
+            raise InvalidArgumentError(
+                f'{type(self).__name__}(): width, height, color, fill, rotation, and visible cannot be None.'
+            )
         super().__init__(screen, x, y, location)
         self._width = width
         self._height = height
@@ -1924,7 +1930,7 @@ class Rectangle(Renderable):
         def __init__(self, *args, **kwargs) -> None: ...
 
     else:
-        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -1936,7 +1942,7 @@ class Rectangle(Renderable):
             self._shape = ((-10, 10), (10, 10), (10, -10), (-10, -10))
             super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
-        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, location: Location, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -1971,7 +1977,7 @@ class Oval(Renderable):
         def __init__(self, *args, **kwargs) -> None: ...
 
     else:
-        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -1980,7 +1986,7 @@ class Oval(Renderable):
                      visible: bool = True):
             super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
-        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, location: Location, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -2105,7 +2111,7 @@ class Triangle(Renderable):
         def __init__(self, *args, **kwargs) -> None: ...
 
     else:
-        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -2115,7 +2121,7 @@ class Triangle(Renderable):
             self._shape = ((10, -10), (0, 10), (-10, -10))
             super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
-        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, location: Location, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -2148,7 +2154,7 @@ class Polygon(Renderable):
         def __init__(self, *args, **kwargs) -> None: ...
 
     else:
-        @overload(Screen, int, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, int, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, num_sides: int, x: float, y: float, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -2168,7 +2174,7 @@ class Polygon(Renderable):
 
             super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
-        @overload(Screen, int, Location, (int, float), (int, float), Color, Color, bool, int, bool)
+        @overload(Screen, int, Location, (int, float), (int, float), Color, Color, bool, (int, float), bool)
         def __init__(self, screen: Screen, num_sides: int, location: Location, width: float, height: float,
                      color: Color = Color('black'),
                      border: Color = None,
@@ -2249,7 +2255,7 @@ class Image(Renderable):
         def __init__(self, *args, **kwargs) -> None: ...
 
     else:
-        @overload(Screen, str, (int, float), (int, float), (int, float), (int, float), Color, Color, int, bool)
+        @overload(Screen, str, (int, float), (int, float), (int, float), (int, float), Color, Color, (int, float), bool)
         def __init__(self, screen: Screen, image: str, x: float = 0, y: float = 0,
                      width: float = None,
                      height: float = None,
@@ -2259,7 +2265,7 @@ class Image(Renderable):
                      visible: bool = True):
             self._init_image(screen, image, x, y, width, height, color, border, rotation, visible)
 
-        @overload(Screen, str, Location, (int, float), (int, float), Color, Color, int, bool)
+        @overload(Screen, str, Location, (int, float), (int, float), Color, Color, (int, float), bool)
         def __init__(self, screen: Screen, image: str, location: Location,
                      width: float = None,
                      height: float = None,
@@ -2271,6 +2277,9 @@ class Image(Renderable):
                              width, height, color, border, rotation, visible)
 
     def _init_image(self, screen, image, x, y, width, height, color, border, rotation, visible):
+        verify(color, Color, border, Color, rotation, (float, int), visible, bool)
+        if rotation is None or visible is None:
+            raise InvalidArgumentError('Image(): rotation and visible cannot be None.')
         self._image_name = image
 
         self._width, self._height = screen._active_backend.measure_image(image)
