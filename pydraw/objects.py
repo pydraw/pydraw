@@ -414,6 +414,8 @@ class Object:
             self._pen.color(color)
             self._pen.width(width)
             self._pen.top(top)
+            if not self._pen.drawing():
+                self._pen.moveto(self._pen_location())
 
         self._pen.drawing(True)
         return self._pen

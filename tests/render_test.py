@@ -614,6 +614,30 @@ class ScreenRenderingTest(unittest.TestCase):
         self.screen.update()
         self.assertEqual([n.points for n in self.backend.nodes.values()], [((40, 50), (41, 51))])
 
+    def test_resuming_object_pen_after_moving_starts_at_current_position(self):
+        box = Rectangle(self.screen, 0, 0, 20, 20)
+        pen = box.pen()
+        box.move(50, 0)
+        box.pen_stop()
+        box.move(50, 0)
+        box.pen()
+        box.move(10, 0)
+        self.screen.update()
+        self.assertEqual([n.points for n in self.backend.nodes.values() if isinstance(n, PolylineNode)],
+                         [((10, 10), (60, 10)), ((110, 10), (120, 10))])
+        self.assertEqual(pen.coordinates(), [Location(110, 10), Location(120, 10)])
+
+        # Removing an object stops and clears its trail; re-adding after a move
+        # must also resume from the object's new position.
+        box.remove()
+        box.moveto(200, 100)
+        self.screen.add(box)
+        box.pen()
+        box.move(0, 15)
+        self.screen.update()
+        self.assertEqual([n.points for n in self.backend.nodes.values() if isinstance(n, PolylineNode)],
+                         [((210, 110), (210, 125))])
+
     def test_cleanup_removes_active_and_completed_strokes(self):
         s = self.screen
         for action in (s.clear, s.reset, lambda: s.scene(Scene())):
