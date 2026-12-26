@@ -383,6 +383,12 @@ class ScreenRenderingTest(unittest.TestCase):
         self.assertFalse(clone._render_node().render_as_polygon)
         self.assertEqual(clone.vertices(), oval.vertices())
 
+    def test_single_dimension_image_handles_zero_intrinsic_size(self):
+        by_width = Image(self.screen, 'sprite.png', width=50)
+        self.assertEqual((by_width.width(), by_width.height()), (50, 0))
+        by_height = Image(self.screen, 'sprite.png', height=40)
+        self.assertEqual((by_height.width(), by_height.height()), (0, 40))
+
     def test_frame_validation_precedes_mutation_and_rendering(self):
         image = Image(self.screen, 'animation.gif', 0, 0, 40, 30)
         with self.assertRaisesRegex(PydrawError, 'load'):
