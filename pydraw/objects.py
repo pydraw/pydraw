@@ -3704,6 +3704,10 @@ class Line(Object):
         """
 
         if angle is not None:
+            if type(angle) not in (int, float):
+                raise InvalidArgumentError(
+                    f'Line#rotation(): expected a number, received {angle!r}.'
+                )
             self.rotate(angle - self._angle)
 
         return self._angle
@@ -3717,7 +3721,11 @@ class Line(Object):
         :return: the new angle
         """
 
-        if point not in (1, 2):
+        if type(angle_diff) not in (int, float):
+            raise InvalidArgumentError(
+                f'Line#rotate(): expected a number for angle_diff, received {angle_diff!r}.'
+            )
+        if type(point) is not int or point not in (1, 2):
             raise InvalidArgumentError('Line#rotate(): point must be 1 or 2.')
 
         origin = self._pos1 if point == 1 else self._pos2

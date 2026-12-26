@@ -509,6 +509,23 @@ class ScreenRenderingTest(unittest.TestCase):
         self.screen.reset()
         self.assertEqual(self.screen._pointer_cache, {})
 
+    def test_line_rotate_and_rotation_reject_invalid_angles_and_bool_point(self):
+        line = Line(self.screen, 0, 0, 10, 0)
+        before = line.location()
+        for bad_angle in ('90', True, None, (45,)):
+            with self.subTest(bad_angle=bad_angle):
+                with self.assertRaises(InvalidArgumentError):
+                    line.rotate(bad_angle)
+                if bad_angle is not None:
+                    with self.assertRaises(InvalidArgumentError):
+                        line.rotation(bad_angle)
+                self.assertEqual(line.location(), before)
+        for bad_point in (True, False, 1.0, '1', 0, 3):
+            with self.subTest(bad_point=bad_point):
+                with self.assertRaises(InvalidArgumentError):
+                    line.rotate(90, point=bad_point)
+                self.assertEqual(line.location(), before)
+
     def test_screen_add_rejects_non_objects_and_foreign_screen_objects(self):
         with mock.patch('pydraw.screen._default_runtime', return_value=RecordingRuntime()):
             other = Screen(320, 200)
