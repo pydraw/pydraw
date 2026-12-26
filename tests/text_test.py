@@ -53,6 +53,18 @@ class TextConstructorTest(unittest.TestCase):
         self.assertEqual(text.rotation(), 15)
         self.assertFalse(text.visible())
 
+    def test_constructor_validates_and_normalizes_align_before_registration(self):
+        text = Text(self.screen, 'hi', 0, 0, align='CENTER')
+        self.assertEqual(text.align(), 'center')
+        self.screen.update()
+
+        before = self.screen.objects()
+        for bad in ('sideways', '', None):
+            with self.subTest(align=bad):
+                with self.assertRaises(InvalidArgumentError):
+                    Text(self.screen, 'hi', 0, 0, align=bad)
+                self.assertEqual(self.screen.objects(), before)
+
 
 class TextMethodTest(unittest.TestCase):
 

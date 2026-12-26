@@ -2844,6 +2844,11 @@ class Text(CustomRenderable):
                visible, bool)
 
         Color._require_solid(color, 'Text()')
+        if align is None or align.lower() not in self._aligns:
+            raise InvalidArgumentError(
+                f"Text(): expected align 'left', 'center', or 'right'; received {align!r}."
+            )
+        self._align = align.lower()
         true_width, true_height = self._calculate_transform()
         self._width = true_width
         self._height = true_height * (self._text.count('\n') + 1)
