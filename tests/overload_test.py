@@ -2,7 +2,7 @@
 
 import unittest
 
-from pydraw.overload import Variadic
+from pydraw.overload import Variadic, overload
 
 
 class VariadicTest(unittest.TestCase):
@@ -15,6 +15,30 @@ class VariadicTest(unittest.TestCase):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
                     Variadic[value]
+
+
+class MethodDispatcherTest(unittest.TestCase):
+    def test_bound_methods_keep_independent_instances(self):
+        class Box:
+            def __init__(self, label):
+                self.label = label
+
+            @overload(int)
+            def tag(self, value):
+                return f'{self.label}:{value}'
+
+            @overload(str)
+            def tag(self, value):
+                return f'{self.label}={value}'
+
+        first = Box('a')
+        second = Box('b')
+        bound_first = first.tag
+        bound_second = second.tag
+
+        self.assertEqual(bound_first(1), 'a:1')
+        self.assertEqual(bound_second('x'), 'b=x')
+        self.assertEqual(Box.tag(first, 'y'), 'a=y')
 
 
 if __name__ == '__main__':
