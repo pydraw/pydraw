@@ -447,6 +447,17 @@ class Screen:
         :param obj: the Object to add back.
         :return: None
         """
+        from pydraw import Object
+
+        if not isinstance(obj, Object):
+            raise InvalidArgumentError(
+                f'Screen#add(): expected an Object; received {type(obj)} ({obj!r}).'
+            )
+
+        if getattr(obj, '_screen', None) is not self:
+            raise InvalidArgumentError(
+                'Screen#add(): object does not belong to this Screen.'
+            )
 
         if obj in self._objects:
             raise PydrawError(

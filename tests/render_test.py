@@ -450,6 +450,20 @@ class ScreenRenderingTest(unittest.TestCase):
         self.screen.reset()
         self.assertEqual(self.backend.background, (0, 0, 255))
 
+    def test_screen_add_rejects_non_objects_and_foreign_screen_objects(self):
+        with mock.patch('pydraw.screen._default_runtime', return_value=RecordingRuntime()):
+            other = Screen(320, 200)
+        foreign = Rectangle(other, 0, 0, 10, 10)
+        foreign.remove()
+        group = CompoundObject(Rectangle(self.screen, 0, 0, 10, 10))
+        before = self.screen.objects()
+
+        for candidate in (None, 42, 'box', foreign, group):
+            with self.subTest(candidate=candidate):
+                with self.assertRaises(InvalidArgumentError):
+                    self.screen.add(candidate)
+                self.assertEqual(self.screen.objects(), before)
+
     def test_brush_input_draws_separate_strokes_from_each_click(self):
         brush = Pen(self.screen, 0, 0, Color('blue'), width=5)
 
