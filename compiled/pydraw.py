@@ -4573,16 +4573,19 @@ class Pen:
         """Get the current stroke's points or replace them with the supplied points."""
 
         if len(coords) > 0:
-            self._coordinates = []
+            if self._ref is None:
+                raise PydrawError('Pen#coordinates(): Pen has not been started.')
 
+            parsed = []
             for pos in coords:
                 if type(pos) is tuple or type(pos) is Location:
-                    self._coordinates.append(Location(pos[0], pos[1]))
+                    parsed.append(Location(pos))
                 else:
                     raise InvalidArgumentError(
                         'Pen#coordinates(): expected only tuples or Locations.'
                     )
 
+            self._coordinates = parsed
             self._update()
 
         return self._coordinates
