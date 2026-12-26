@@ -84,7 +84,7 @@ class Screen:
         if title is not None:
             verify(title, str)
             self._title = title
-            self._backend.set_title(title)
+            self._active_backend.set_title(title)
 
         return self._title
 
@@ -99,9 +99,9 @@ class Screen:
 
         if color is not None:
             Color._require_solid(color, 'Screen.color()')
-            self._backend.set_background(color.rgb())
+            self._active_backend.set_background(color.rgb())
             if self._has_background_image:
-                self._backend.set_background_image(None)
+                self._active_backend.set_background_image(None)
                 self._has_background_image = False
             self._color = color
         return self._color
@@ -123,7 +123,7 @@ class Screen:
 
         if type(pic) is not str:
             raise InvalidArgumentError('Screen.picture(): expected an image path.')
-        self._backend.set_background_image(pic)
+        self._active_backend.set_background_image(pic)
         self._has_background_image = True
 
     def resize(self, width: int, height: int) -> None:
@@ -138,7 +138,7 @@ class Screen:
         """
 
         verify(width, int, height, int)
-        self._backend.resize(width, height)
+        self._active_backend.resize(width, height)
 
     def size(self) -> (int, int):
         """
@@ -148,7 +148,7 @@ class Screen:
         :return: a tuple containing the width and height of the WINDOW
         """
 
-        return self._backend.window_size()
+        return self._active_backend.window_size()
 
     def _dims(self) -> tuple:
         """
@@ -158,7 +158,7 @@ class Screen:
         :return: a (width, height) tuple, or (-1, -1) while tkinter is shutting down
         """
 
-        return self._backend.canvas_size()
+        return self._active_backend.canvas_size()
 
     def width(self) -> int:
         """Return the width of the drawing canvas in pixels."""
@@ -235,7 +235,12 @@ class Screen:
         :return: True if accept was pressed, False if cancel was pressed
         """
         verify(text, str, title, str, accept_text, str, cancel_text, str)
-        return self._backend.alert(text, title, accept_text, cancel_text)
+        try:
+            result = self._active_backend.alert(text, title, accept_text, cancel_text)
+        except BackendTerminated:
+            self.exit()
+        self._check_open()
+        return result
 
     def prompt(self, text: str, title: str = 'Prompt') -> Optional[str]:
         """
@@ -248,8 +253,12 @@ class Screen:
 
         verify(text, str, title, str)
 
-        response = self._backend.prompt(text, title)
-        self._backend.listen()
+        try:
+            response = self._active_backend.prompt(text, title)
+        except BackendTerminated:
+            self.exit()
+        self._check_open()
+        self._active_backend.listen()
         return response
 
     def grid(self, rows: int = None, cols: int = None, cellsize: tuple = (50, 50), helpers: bool = True):
@@ -372,7 +381,7 @@ class Screen:
         if not filename.endswith('.png'):
             filename += '.png'
 
-        return self._backend.grab(filename)
+        return self._active_backend.grab(filename)
 
     def fullscreen(self, fullscreen: bool = None) -> bool:
         """
@@ -387,7 +396,7 @@ class Screen:
 
         if fullscreen is not None:
             verify(fullscreen, bool)
-            self._fullscreen = self._backend.set_fullscreen(fullscreen)
+            self._fullscreen = self._active_backend.set_fullscreen(fullscreen)
             self.update()
 
         return self._fullscreen
@@ -533,6 +542,7 @@ class Screen:
                 f'Screen#scene(): expected a Scene; received {type(scene)} ({scene!r}).'
             )
 
+        self._check_open()
         if self._updating:
             self._pending_scene = scene
             return scene
@@ -686,6 +696,16 @@ class Screen:
         self._last_frame_time = completed_at
         return frame_time
 
+    @property
+    def _active_backend(self):
+        """Guard platform calls made outside the frame loop, including in dialogs."""
+        self._check_open()
+        return self._backend
+
+    def _check_open(self):
+        if self._backend.closed:
+            self.exit()
+
     def update(self) -> None:
         """
         Process and present one complete frame.
@@ -705,15 +725,21 @@ class Screen:
 
         self._updating = True
         try:
-            for event in self._backend.poll_events():
+            for event in self._active_backend.poll_events():
+                self._check_open()
                 self._dispatch_input_event(event)
-            self._apply_pending_scene()
+            self._check_open()
+            if self._apply_pending_scene():
+                self._check_open()
             self._update_scene()
-            self._apply_pending_scene()
-            self._backend.present(self._render_queue.take())
+            self._check_open()
+            if self._apply_pending_scene():
+                self._check_open()
+            frame = self._render_queue.take()
+            self._active_backend.present(frame)
+            self._check_open()
         except BackendTerminated:
-            print('Terminated.')
-            exit(0)
+            self.exit()
         finally:
             self._updating = False
 
@@ -768,7 +794,10 @@ class Screen:
 
         self._looping = True
         try:
-            self._backend.run(self.update, frame_duration)
+            self._active_backend.run(self.update, frame_duration)
+            self._check_open()
+        except BackendTerminated:
+            self.exit()
         finally:
             self._looping = False
             self._pending_scene = None
@@ -785,10 +814,12 @@ class Screen:
         # Prevent queued Tk events from reaching callbacks while the canvas and
         # its objects are being destroyed.
         self._pending_scene = None
-        self._deactivate_scene()
         self.registry.clear()
-        self._backend.close()
-        exit(0)
+        try:
+            self._deactivate_scene()
+        finally:
+            self._backend.close()
+        raise SystemExit(0) from None
 
     def listen(self) -> None:
         """
@@ -830,8 +861,8 @@ class Screen:
         self._listen()
 
     def _listen(self):
-        self._backend.set_handlers(tuple(self.registry))
-        self._backend.listen()
+        self._active_backend.set_handlers(tuple(self.registry))
+        self._active_backend.listen()
 
     class Key:
         """A key passed to a keyboard callback.

@@ -45,6 +45,7 @@ class TkBackend(ScreenBackend):
         self.events = []
         self.running = False
         self.closed = False
+        self._scheduled_frame = None
         self._canvas_size = (config.width, config.height)
         self.background_ref = None
         self.background_item = None
@@ -53,11 +54,32 @@ class TkBackend(ScreenBackend):
         self.root.title(config.title)
         self.root.update_idletasks()
         self.root.protocol('WM_DELETE_WINDOW', self._window_closed)
+        self.root.bind('<Destroy>', self._destroyed, add='+')
         self.canvas.bind('<Configure>', self._configure, add='+')
 
     def _window_closed(self):
+        self.close()
+
+    def _destroyed(self, event):
+        # A child widget can be destroyed while the window is still usable.
+        if event.widget is self.root and not self.closed:
+            self._mark_closed()
+
+    def _mark_closed(self):
         self.closed = True
-        self.root.destroy()
+        self.events.clear()
+        self._cancel_frame()
+        if self.running:
+            self.root.quit()
+
+    def _cancel_frame(self):
+        if self._scheduled_frame is not None:
+            handle, self._scheduled_frame = self._scheduled_frame, None
+            try:
+                self.root.after_cancel(handle)
+            except self.tk.TclError:
+                if not self.closed:
+                    raise
 
     def _configure(self, event):
         self._canvas_size = None
@@ -71,6 +93,8 @@ class TkBackend(ScreenBackend):
                 self.canvas.update()
         except self.tk.TclError as error:
             raise BackendTerminated() from error
+        if self.closed:
+            raise BackendTerminated()
         events = tuple(self.events)
         self.events.clear()
         return events
@@ -512,12 +536,22 @@ class TkBackend(ScreenBackend):
             cancel=1,
             title=title,
         )
-        return dialog.go() == 0
+        try:
+            return dialog.go() == 0
+        except self.tk.TclError:
+            if not self.closed:
+                raise
+            raise BackendTerminated() from None
 
     def prompt(self, text, title):
         from tkinter.simpledialog import askstring
 
-        return askstring(title, text, parent=self.root)
+        try:
+            return askstring(title, text, parent=self.root)
+        except self.tk.TclError:
+            if not self.closed:
+                raise
+            raise BackendTerminated() from None
 
     def grab(self, filename):
         try:
@@ -592,31 +626,30 @@ class TkBackend(ScreenBackend):
     def run(self, step, frame_duration):
         if self.closed:
             raise BackendTerminated()
-        active = [True]
-        scheduled = [None]
-        failure = [None]
-        next_frame_time = [time.perf_counter()]
+        failure = None
+        next_frame_time = time.perf_counter()
 
         def tick():
-            if not active[0]:
+            nonlocal failure, next_frame_time
+            self._scheduled_frame = None
+            if self.closed:
                 return
             try:
                 step()
-            except BaseException as error:
-                active[0] = False
-                failure[0] = (error, error.__traceback__)
-                self.root.quit()
-                return
-            if active[0]:
+                if self.closed:
+                    return
                 now = time.perf_counter()
-                next_frame_time[0] += frame_duration
-                if now - next_frame_time[0] > frame_duration:
-                    next_frame_time[0] = now
-                remaining = max(0.0, next_frame_time[0] - now)
-                delay_ms = max(1, math.ceil(remaining * 1000))
-                scheduled[0] = self.root.after(delay_ms, tick)
+                next_frame_time += frame_duration
+                if now - next_frame_time > frame_duration:
+                    next_frame_time = now
+                delay_ms = max(1, math.ceil((next_frame_time - now) * 1000))
+                self._scheduled_frame = self.root.after(delay_ms, tick)
+            except BaseException as error:
+                # Re-raise outside Tk's callback wrapper with the original traceback.
+                failure = error
+                self.root.quit()
 
-        scheduled[0] = self.root.after(1, tick)
+        self._scheduled_frame = self.root.after(1, tick)
         self.running = True
         try:
             self.root.mainloop()
@@ -624,19 +657,16 @@ class TkBackend(ScreenBackend):
             raise BackendTerminated() from error
         finally:
             self.running = False
-            active[0] = False
-            if scheduled[0] is not None:
-                try:
-                    self.root.after_cancel(scheduled[0])
-                except self.tk.TclError:
-                    pass
-        if failure[0] is not None:
-            error, traceback = failure[0]
-            raise error.with_traceback(traceback)
+            self._cancel_frame()
+        if failure is not None:
+            raise failure
+        if self.closed:
+            raise BackendTerminated()
 
     def close(self):
-        self.closed = True
-        self.canvas.delete('all')
+        if self.closed:
+            return
+        self._mark_closed()
         self.root.destroy()
 
 

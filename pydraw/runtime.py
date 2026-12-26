@@ -26,6 +26,10 @@ class ScreenBackend(metaclass=ABCMeta):
     lifecycle boundary is intentionally independent of any one platform.
     """
 
+    # A close may arrive inside a frame or a nested dialog event loop.
+    # Backends that never close asynchronously need no extra implementation.
+    closed = False
+
     @abstractmethod
     def poll_events(self) -> Iterable:
         """Return pending normalized ``InputEvent`` values without blocking."""
