@@ -185,8 +185,7 @@ def clear_fire_lines():
 
 screen.listen()
 
-running = True
-while running:
+while net.connected():
     if fire_cooldown > 0:
         fire_cooldown -= 1
 

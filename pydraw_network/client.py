@@ -134,6 +134,9 @@ class Network:
         # Pumped once per frame from inside screen.update(); see Screen.on_frame.
         try:
             screen.on_frame(self._pump)
+            on_close = getattr(screen, 'on_close', None)
+            if on_close is not None:
+                on_close(self.close)
         except Exception:
             self.close()
             raise
@@ -218,11 +221,14 @@ class Network:
         """End this client and any Room it hosts. Safe to call more than once."""
         conn, self._conn = self._conn, None
         server, self._host_server = self._host_server, None
+        remove_frame = getattr(self._screen, 'remove_frame_hook', None)
+        if remove_frame is not None:
+            remove_frame(self._pump)
+        remove_close = getattr(self._screen, 'remove_close_hook', None)
+        if remove_close is not None:
+            remove_close(self.close)
         if conn is not None:
             conn.close()
-            remove = getattr(self._screen, 'remove_frame_hook', None)
-            if remove is not None:
-                remove(self._pump)
         self._pending_sends.clear()
         if server is not None:
             server.stop()

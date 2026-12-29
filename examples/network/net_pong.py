@@ -109,8 +109,7 @@ def mousemove(location):
 screen.listen()
 
 fps = 60
-running = True
-while running:
+while net.connected():
     draw_from_state()
     screen.update()     # also pumps the network
     screen.sleep(1 / fps)

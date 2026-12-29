@@ -84,6 +84,7 @@ class Screen:
         self._scene_frame_time = None
 
         self._frame_hooks = []
+        self._close_hooks = []
         self.registry = {}  # The input function registry (stores input callbacks)
         self._pointer_cache = {}
 
@@ -699,6 +700,30 @@ class Screen:
         if hook in self._frame_hooks:
             self._frame_hooks.remove(hook)
 
+    def on_close(self, hook) -> None:
+        """
+        Run a zero-argument callback once when the screen exits (``Screen.exit()``
+        or window close).
+
+        Close hooks run after ``Scene.stop()`` and before the backend closes.
+        Registering a callback that is already registered has no effect.
+        """
+        if not callable(hook):
+            raise InvalidArgumentError(
+                f'Screen#on_close(): expected a callable; received {type(hook)} ({hook!r}).'
+            )
+        if hook not in self._close_hooks:
+            self._close_hooks.append(hook)
+
+    def remove_close_hook(self, hook) -> None:
+        """
+        Unregister a callback previously passed to on_close().
+
+        Does nothing if ``hook`` is not currently registered.
+        """
+        if hook in self._close_hooks:
+            self._close_hooks.remove(hook)
+
     @property
     def _active_backend(self):
         """Guard platform calls made outside the frame loop, including in dialogs."""
@@ -825,8 +850,9 @@ class Screen:
 
     def exit(self) -> None:
         """
-        Stop the active Scene, close the window and raise ``SystemExit(0)``.
-        Closing the Tk window during ``update()`` or ``loop()`` has the same effect.
+        Stop the active Scene, run registered close hooks, close the window
+        and raise ``SystemExit(0)``. Closing the Tk window during ``update()``
+        or ``loop()`` has the same effect.
         """
 
         # Prevent queued Tk events from reaching callbacks while the canvas and
@@ -834,10 +860,23 @@ class Screen:
         self._pending_scene = None
         self.registry.clear()
         self._pointer_cache.clear()
+        hooks = tuple(self._close_hooks)
+        self._close_hooks.clear()
+        hook_error = None
         try:
-            self._deactivate_scene()
+            try:
+                self._deactivate_scene()
+            finally:
+                for hook in hooks:
+                    try:
+                        hook()
+                    except BaseException as exc:
+                        if hook_error is None:
+                            hook_error = exc
         finally:
             self._backend.close()
+        if hook_error is not None:
+            raise hook_error
         raise SystemExit(0) from None
 
     def listen(self) -> None:

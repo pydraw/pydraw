@@ -135,8 +135,7 @@ def keydown(key):
 screen.listen()
 
 fps = 30
-running = True
-while running:
+while net.connected():
     screen.update()     # also pumps the network
     screen.sleep(1 / fps)
 

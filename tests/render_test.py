@@ -676,6 +676,147 @@ class ScreenRenderingTest(unittest.TestCase):
         self.assertFalse(self.backend.nodes)
         self.assertFalse(self.screen._render_queue._sources)
 
+    def test_on_close_validates_deduplicates_and_removes_hooks(self):
+        for bad in (None, 42, 'close'):
+            with self.subTest(bad=bad), self.assertRaises(InvalidArgumentError):
+                self.screen.on_close(bad)
+
+        calls = []
+        keep = lambda: calls.append('keep')
+        removed = lambda: calls.append('removed')
+        unregistered = lambda: calls.append('unregistered')
+
+        self.screen.on_close(keep)
+        self.screen.on_close(keep)
+        self.screen.on_close(removed)
+        self.screen.remove_close_hook(removed)
+        self.screen.remove_close_hook(unregistered)
+
+        with self.assertRaises(SystemExit) as exited:
+            self.screen.exit()
+        self.assertEqual(exited.exception.code, 0)
+        self.assertEqual(calls, ['keep'])
+
+    def test_close_hooks_run_on_backend_close_during_update_and_loop(self):
+        from pydraw.runtime import BackendTerminated
+
+        # Closing during update() via a frame hook.
+        update_calls = []
+        self.screen.on_close(lambda: update_calls.append('update'))
+        self.screen.on_frame(lambda: setattr(self.backend, 'closed', True))
+        with self.assertRaises(SystemExit) as exited:
+            self.screen.update()
+        self.assertEqual(exited.exception.code, 0)
+        self.assertEqual(update_calls, ['update'])
+
+        # Closing during loop() via BackendTerminated.
+        with mock.patch('pydraw.screen._default_runtime', return_value=RecordingRuntime()):
+            loop_screen = Screen(320, 200)
+        loop_calls = []
+        loop_screen.on_close(lambda: loop_calls.append('loop'))
+        with mock.patch.object(loop_screen._backend, 'run', side_effect=BackendTerminated):
+            with self.assertRaises(SystemExit) as exited:
+                loop_screen.loop()
+        self.assertEqual(exited.exception.code, 0)
+        self.assertEqual(loop_calls, ['loop'])
+        self.assertTrue(loop_screen._backend.closed)
+
+    def test_exit_orders_scene_stop_before_close_hooks_and_backend_close(self):
+        events = []
+
+        class TrackedScene(Scene):
+            def stop(self):
+                events.append('scene.stop')
+
+        self.screen.scene(TrackedScene())
+        self.screen.on_close(lambda: events.append('hook1'))
+        self.screen.on_close(lambda: events.append('hook2'))
+        original_close = self.backend.close
+
+        def tracked_close():
+            events.append('backend.close')
+            original_close()
+
+        with mock.patch.object(self.backend, 'close', side_effect=tracked_close):
+            with self.assertRaises(SystemExit) as exited:
+                self.screen.exit()
+        self.assertEqual(exited.exception.code, 0)
+        self.assertEqual(events, ['scene.stop', 'hook1', 'hook2', 'backend.close'])
+        self.assertTrue(self.backend.closed)
+
+    def test_close_hooks_and_backend_close_still_run_when_hook_or_scene_stop_raises(self):
+        events = []
+
+        def first():
+            events.append('first')
+            raise RuntimeError('first hook failed')
+
+        def second():
+            events.append('second')
+
+        def third():
+            events.append('third')
+            raise ValueError('third hook failed')
+
+        self.screen.on_close(first)
+        self.screen.on_close(second)
+        self.screen.on_close(third)
+        original_close = self.backend.close
+
+        def tracked_close():
+            events.append('backend.close')
+            original_close()
+
+        with mock.patch.object(self.backend, 'close', side_effect=tracked_close):
+            with self.assertRaisesRegex(RuntimeError, 'first hook failed'):
+                self.screen.exit()
+        self.assertEqual(events, ['first', 'second', 'third', 'backend.close'])
+        self.assertTrue(self.backend.closed)
+
+        # Scene.stop() failure still runs close hooks and closes the backend.
+        with mock.patch('pydraw.screen._default_runtime', return_value=RecordingRuntime()):
+            screen = Screen(320, 200)
+        stop_events = []
+
+        class FailingStopScene(Scene):
+            def stop(self):
+                stop_events.append('scene.stop')
+                raise RuntimeError('stop failed')
+
+        screen.scene(FailingStopScene())
+        screen.on_close(lambda: stop_events.append('hook'))
+        orig = screen._backend.close
+        with mock.patch.object(screen._backend, 'close', side_effect=lambda: (stop_events.append('backend.close'), orig())):
+            with self.assertRaisesRegex(RuntimeError, 'stop failed'):
+                screen.exit()
+        self.assertEqual(stop_events, ['scene.stop', 'hook', 'backend.close'])
+        self.assertTrue(screen._backend.closed)
+
+    def test_close_hook_removing_hook_during_exit_and_running_at_most_once(self):
+        events = []
+
+        def first():
+            events.append('first')
+            self.screen.remove_close_hook(first)
+            self.screen.remove_close_hook(second)
+
+        def second():
+            events.append('second')
+
+        self.screen.on_close(first)
+        self.screen.on_close(second)
+
+        with self.assertRaises(SystemExit) as exited:
+            self.screen.exit()
+        self.assertEqual(exited.exception.code, 0)
+        self.assertEqual(events, ['first', 'second'])
+
+        # Calling exit() again does not re-run previously registered hooks.
+        with self.assertRaises(SystemExit) as exited:
+            self.screen.exit()
+        self.assertEqual(exited.exception.code, 0)
+        self.assertEqual(events, ['first', 'second'])
+
 
 class TkGroupTranslationTest(unittest.TestCase):
 

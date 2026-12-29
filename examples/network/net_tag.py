@@ -153,8 +153,7 @@ def draw():
 
 screen.listen()
 
-running = True
-while running:
+while net.connected():
     run()
     try_tag()
     draw()

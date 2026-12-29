@@ -3724,6 +3724,29 @@ class NetworkIntegrationTest(unittest.TestCase):
         self.assertEqual(printed.getvalue(), '')
         self.assertTrue(self.backend.closed)
 
+    def test_screen_exit_closes_network_and_stops_hosted_room(self):
+        stopped = []
+
+        class Tracked(Room):
+            def stop(self):
+                stopped.append(True)
+
+        port = free_port()
+        host = Network(self.screen, port=port, room=Tracked)
+        self.addCleanup(host.close)
+        self.assertTrue(host.connected())
+        self.assertIn(host.close, self.screen._close_hooks)
+
+        with patch.object(self.backend, 'present', side_effect=BackendTerminated):
+            with self.assertRaises(SystemExit) as exited:
+                self.screen.update()
+
+        self.assertEqual(exited.exception.code, 0)
+        self.assertFalse(host.connected())
+        self.assertEqual(stopped, [True])
+        self.assertNotIn(host._pump, self.screen._frame_hooks)
+        self.assertNotIn(host.close, self.screen._close_hooks)
+
     def test_listen_discovers_extension_handlers(self):
         module = types.ModuleType('game')
         module.playerjoin = lambda pid: None
