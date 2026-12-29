@@ -683,7 +683,7 @@ class PublicationFixture(unittest.TestCase):
 
 
 class PublicationTest(PublicationFixture):
-    def test_first_frame_publishes_even_an_empty_slice(self):
+    def test_connected_players_join_and_send_events_without_publishing_empty_state(self):
         server = self.server()
         events = []
         first_screen, first = self.join(
@@ -693,17 +693,17 @@ class PublicationTest(PublicationFixture):
         self.pump([first_screen])
 
         second_screen, second = self.join(server)
-        second.send('hello')                 # waits behind the initial owner slice
-        self.pump([first_screen], frames=5)
-        self.assertNotIn(second.id, first.players)
-        self.assertEqual(events, [])
-
-        self.pump([second_screen, first_screen])
+        second.send('hello')
+        self.pump([first_screen])
         self.assertIn(second.id, first.players)
         self.assertEqual(events, [('join', second.id), ('hello', second.id)])
-        self.assertEqual(dict(first.others())[second.id]._merged(), {})
+        self.assertEqual(list(first.others()), [])
 
-    def test_an_unpublished_disconnect_has_no_client_lifecycle(self):
+        second.mine['x'] = 42
+        self.pump([second_screen, first_screen])
+        self.assertEqual(dict(first.others())[second.id]._merged(), {'x': 42})
+
+    def test_connect_and_disconnect_without_state_still_fires_join_and_quit(self):
         server = self.server()
         events = []
         first_screen, first = self.join(
@@ -712,12 +712,14 @@ class PublicationTest(PublicationFixture):
         self.pump([first_screen])
 
         _, second = self.join(server)
-        self.assertNotIn(second.id, first.players)
+        self.pump([first_screen])
+        self.assertIn(second.id, first.players)
         second.close()
         self.networks.remove(second)
         self.pump([first_screen])
 
-        self.assertEqual(events, [])
+        self.assertNotIn(second.id, first.players)
+        self.assertEqual(events, [('join', second.id), ('quit', second.id)])
 
     def test_join_reset_is_available_before_network_returns(self):
         class Seeded(Room):
@@ -741,11 +743,10 @@ class PublicationTest(PublicationFixture):
 
         self.assertEqual(seen, [{'x': 20, 'y': 30, 'hp': 100}])
 
-    def test_empty_seed_publishes_a_server_owned_entity(self):
+    def test_server_owned_entity_appears_in_others_without_owner_fields(self):
         class ServerOwned(Room):
             def join(self, player):
                 player.state.update(x=10, y=15)
-                player.reset()
 
         server = self.server(ServerOwned())
         first_screen, first = self.join(server)
@@ -896,16 +897,17 @@ class AuthorityTest(PublicationFixture):
     def test_client_rejects_bad_keys_before_mutating_or_queuing(self):
         server = self.server()
         _, net = self.join(server)
-        with self.assertRaisesRegex(InvalidArgumentError, 'strings'):
-            net.mine.update(x=1, path=[{2: 3}])
-        self.assertEqual(dict(net.mine), {})
-        with self.assertRaises(InvalidArgumentError):
-            net.mine[1] = 'a'
-        with self.assertRaises(InvalidArgumentError):
-            net.call('test', labels={1: 2})
-        with self.assertRaises(InvalidArgumentError):
-            net.send('test', labels={1: 2})
-        self.assertEqual(net._pending_sends, [])
+        with patch.object(net._conn, 'send') as send:
+            with self.assertRaisesRegex(InvalidArgumentError, 'strings'):
+                net.mine.update(x=1, path=[{2: 3}])
+            self.assertEqual(dict(net.mine), {})
+            with self.assertRaises(InvalidArgumentError):
+                net.mine[1] = 'a'
+            with self.assertRaises(InvalidArgumentError):
+                net.call('test', labels={1: 2})
+            with self.assertRaises(InvalidArgumentError):
+                net.send('test', labels={1: 2})
+            send.assert_not_called()
 
     def test_unknown_action_is_reported_to_caller(self):
         class Game(Room):
@@ -2684,8 +2686,12 @@ class EntityReadTest(unittest.TestCase):
         self.assertEqual(self.entity()['name'], 'ada')
 
     def test_a_field_nobody_has(self):
-        with self.assertRaises(KeyError):
+        with self.assertRaises(KeyError) as err:
             self.entity()['fuel']
+        message = str(err.exception)
+        self.assertIn("Player 2 has no field 'fuel'", message)
+        self.assertIn('hp, name, score, x, y', message)
+        self.assertIn(".get('fuel', default)", message)
         self.assertIsNone(self.entity().get('fuel'))
         self.assertEqual(self.entity().get('fuel', 12), 12)
         self.assertNotIn('fuel', self.entity())
@@ -2698,8 +2704,15 @@ class EntityReadTest(unittest.TestCase):
         self.assertNotIn('x', empty)
         self.assertEqual(len(empty), 0)
         self.assertEqual(empty.get('x', 0), 0)
-        with self.assertRaises(KeyError):
+        with self.assertRaises(KeyError) as err:
             empty['x']
+        self.assertIn("Player 3 has no field 'x'", str(err.exception))
+        self.assertIn('not published any fields yet', str(err.exception))
+
+        mine = _Mine(self.net, 1)
+        with self.assertRaises(KeyError) as err:
+            mine['x']
+        self.assertIn("net.mine has no field 'x'", str(err.exception))
 
     def test_your_own_write_reads_back_in_the_same_frame(self):
         """net.mine['x'] = net.mine['x'] + 4 runs every frame in every game."""
@@ -2975,7 +2988,7 @@ class BroadcastEncodingTest(unittest.TestCase):
 
 class OthersTest(unittest.TestCase):
     """
-    net.others() and net.players expose only players whose owner slice is published.
+    net.others() yields remote players that have at least one owner or server field.
     """
 
     def setUp(self):
@@ -2985,21 +2998,20 @@ class OthersTest(unittest.TestCase):
     def ids(self):
         return [pid for pid, _ in self.net.others()]
 
-    def test_an_empty_published_slice_is_included(self):
+    def test_an_empty_slice_is_excluded(self):
         self.net._owner[2] = {}
+        self.net._server[3] = {}
 
-        self.assertEqual(self.ids(), [2])
+        self.assertEqual(self.ids(), [])
 
     def test_a_player_appears_as_soon_as_they_send_anything(self):
         self.net._owner[2] = {'x': 10, 'y': 20}
 
         self.assertEqual(self.ids(), [2])
 
-    def test_room_fields_need_an_explicit_empty_owner_slice(self):
+    def test_server_fields_alone_expose_a_remote_player(self):
         self.net._server[3] = {'hp': 100}
 
-        self.assertEqual(self.ids(), [])
-        self.net._owner[3] = {}
         self.assertEqual(self.ids(), [3])
 
     def test_you_are_never_one_of_the_others(self):
@@ -3378,6 +3390,7 @@ class BrokenAcceptTest(PublicationFixture):
 
         server = self.server(Game())
         screen, net = self.join(server)
+        net.mine['y'] = 1
         self.pump([screen], 15)
         self.assertNotIn(net.id, server._owner)
         self.assertEqual(net._generation, 1)
@@ -4129,9 +4142,8 @@ class MalformedMessageTest(unittest.TestCase):
         self.send_raw(sender, {'t': 'own', 'slice': 'not-a-dict'},
                       [screen, other_screen])
 
-        self.assertEqual(self.server._owner[sender.id], {})
-        for _, entity in other.others():
-            self.assertEqual(dict(entity.items()), {})       # readable, not a crash
+        self.assertNotIn(sender.id, self.server._owner)
+        self.assertEqual(list(other.others()), [])
         self.assertIn('where its own slice should be', self.printed.getvalue())
 
     def test_an_own_message_with_no_slice_leaves_the_player_where_it_was(self):
@@ -4156,7 +4168,7 @@ class MalformedMessageTest(unittest.TestCase):
         screen, sender = self.join()
         self.send_raw(sender, {'t': 'own', 'slice': [1, 2, 3]}, [screen])
 
-        self.assertEqual(self.server._owner[sender.id], {})
+        self.assertNotIn(sender.id, self.server._owner)
         self.assert_room_survived()
 
 

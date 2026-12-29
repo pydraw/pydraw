@@ -10,6 +10,13 @@ if TYPE_CHECKING:
     from .client import Network
 
 
+class _EntityKeyError(KeyError):
+    """A KeyError whose message renders cleanly without extra repr quotes."""
+
+    def __str__(self):
+        return str(self.args[0])
+
+
 class _State(dict):
     """The client's read-only view of neutral world state."""
 
@@ -76,7 +83,38 @@ class _Entity:
         for source in self._sources():
             if key in source:
                 return source[key]
-        raise KeyError(key)
+        is_mine = isinstance(self, _Mine) or (
+            self._pid is not None and self._pid == getattr(self._net, 'id', None)
+        )
+        fields = sorted(map(str, self._merged()))
+        if is_mine:
+            if fields:
+                msg = (
+                    f"net.mine has no field {key!r}. Available fields: {', '.join(fields)}. "
+                    f"Set net.mine[{key!r}] = ... first (or initialize it in Room.join()), "
+                    f"or use net.mine.get({key!r}, default)."
+                )
+            else:
+                msg = (
+                    f"net.mine has no field {key!r} (no fields have been set yet). "
+                    f"Set net.mine[{key!r}] = ... first (or initialize it in Room.join()), "
+                    f"or use net.mine.get({key!r}, default)."
+                )
+        else:
+            if fields:
+                msg = (
+                    f"Player {self._pid} has no field {key!r} yet. "
+                    f"Available fields: {', '.join(fields)}. "
+                    f"Make sure every client sets net.mine[{key!r}] "
+                    f"(or Room.join() initializes it), or use .get({key!r}, default)."
+                )
+            else:
+                msg = (
+                    f"Player {self._pid} has no field {key!r} "
+                    f"(this player has not published any fields yet). "
+                    f"Use .get({key!r}, default) or check {key!r} in player first."
+                )
+        raise _EntityKeyError(msg)
 
     def get(self, key, default=None):
         for source in self._sources():

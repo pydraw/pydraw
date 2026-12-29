@@ -72,9 +72,7 @@ class Network:
         self._owner = {}        # id -> the slice that player owns and writes
         self._server = {}       # id -> that player's server-managed fields
         self._mine_dirty = False
-        self._mine_published = False
         self._generation = 0
-        self._pending_sends = []
 
         # How often your own position goes out, whatever the frame rate. See _pump.
         self._rate = rate
@@ -88,7 +86,7 @@ class Network:
         self._resyncing = False
         self._asked_at = None
 
-        #: Your id, plus every other player whose owner slice is published.
+        #: All connected player ids (including yours).
         self.players = []
 
         #: Your own player number, assigned by the server.
@@ -119,9 +117,8 @@ class Network:
                 server.stop()
             raise
 
-        # Even an empty initial slice needs publishing unless join() seeded it.
-        self._mine_dirty = not self._mine_published
-        # Nested writes mark the owned slice dirty.
+        # Nested writes mark the owned slice dirty; nothing is sent until written.
+        self._mine_dirty = False
         self._mine_changes = _Changes(
             lambda: setattr(self, '_mine_dirty', True)
         )
@@ -144,9 +141,9 @@ class Network:
     # -- what a game calls --------------------------------------------------
 
     def others(self):
-        """Iterate over published ``(id, entity)`` pairs for other players."""
+        """Iterate over ``(id, entity)`` pairs for remote players with state."""
         for pid in self.players:
-            if pid != self.id and pid in self._owner:
+            if pid != self.id and (self._owner.get(pid) or self._server.get(pid)):
                 yield pid, _Entity(self, pid)
 
     def call(self, action: str, **data) -> None:
@@ -157,9 +154,9 @@ class Network:
         verify(action, str)
         _check_keys(data)
         # Actions depend on the caller's latest pose, even between rate ticks.
-        if self._mine_published and self._mine_dirty and self.connected():
+        if self._mine_dirty and self.connected():
             self._publish(time.perf_counter())
-        self._send({'t': 'call', 'action': action, 'data': data}, after_publish=True)
+        self._send({'t': 'call', 'action': action, 'data': data})
 
     def send(self, name: str, keep: bool = False, **data) -> None:
         """
@@ -168,8 +165,7 @@ class Network:
         """
         verify(name, str, keep, bool)
         _check_keys(data)
-        self._send({'t': 'event', 'name': name, 'data': data, 'keep': keep},
-                   after_publish=True)
+        self._send({'t': 'event', 'name': name, 'data': data, 'keep': keep})
 
     def smooth(self, *fields: str) -> None:
         """
@@ -229,7 +225,6 @@ class Network:
             remove_close(self.close)
         if conn is not None:
             conn.close()
-        self._pending_sends.clear()
         if server is not None:
             server.stop()
 
@@ -298,7 +293,6 @@ class Network:
                     raise ValueError('the owner generation is invalid')
                 self._owner[self.id] = seeded
                 self._generation = generation
-                self._mine_published = True
             conn.nonblocking()
         except PydrawError:
             conn.close()
@@ -312,16 +306,13 @@ class Network:
 
         self._conn = conn
 
-    def _send(self, message: dict, after_publish: bool = False) -> None:
+    def _send(self, message: dict) -> None:
         if self._conn is None or not self._conn.alive:
             raise PydrawError('Network: not connected.')
-        if after_publish and not self._mine_published:
-            self._pending_sends.append(message)
-            return
         self._conn.send(message)
 
     def _publish(self, now):
-        """Send the current owner state before any queued actions and events."""
+        """Send the current owner state to the server."""
         slice_ = dict(self._owner[self.id])
         for key, places in self._precision.items():
             value = slice_.get(key)
@@ -331,12 +322,8 @@ class Network:
                          'generation': self._generation})
         self._mine_changes.keys.clear()
         self._mine_dirty = False
-        self._mine_published = True
         if self._rate is not None:
             self._next_own = now + 1 / self._rate
-        for message in self._pending_sends:
-            self._conn.send(message)
-        self._pending_sends.clear()
 
     def _pump(self) -> None:
         """Once per frame: send my latest slice, then apply what has arrived."""
@@ -485,7 +472,6 @@ class Network:
         )
         self._mine_changes.keys.clear()
         self._mine_dirty = False
-        self._mine_published = message.get('published', True)
 
     def _handler(self, name: str, *args) -> None:
         handler = self._screen.registry.get(name)

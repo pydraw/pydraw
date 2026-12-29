@@ -219,7 +219,7 @@ class _Server:
         conn.player_id = player_id
 
         # Reserve the id; `ready` creates the Player.
-        players = list(self._owner)
+        players = list(self._players)
         players.append(player_id)
         self._send_to(conn, _hello(player_id, players, type(self._room).__name__,
                                    self._game, self._replication_rate))
@@ -256,8 +256,16 @@ class _Server:
             return
         finally:
             player._joining = False
+        if player.state:
+            self._publish('server', player_id, player.state, self._server_shadow,
+                          f'player {player_id} state', skip=sock)
+        else:
+            self._server_shadow[player_id] = '{}'
+        player._changes.take()
         if player_id in self._owner:
-            self._publish_player(player, snapshot_follows=True)
+            self._broadcast(_state_set('owner', player_id, self._owner[player_id]),
+                            skip=sock)
+        self._broadcast({'t': 'join', 'id': player_id}, skip=sock)
         self._resync(conn, forced=True)
         for body in self._replay:
             conn.queue_body(body)
@@ -351,7 +359,6 @@ class _Server:
         player_id = self._ids.pop(sock, None)
         conn = self._conns.pop(sock, None)
         player = self._players.pop(player_id, None)
-        was_published = player_id in self._owner
         self._owner.pop(player_id, None)
         self._generations.pop(player_id, None)
         self._server_shadow.pop(player_id, None)
@@ -369,7 +376,7 @@ class _Server:
 
         if player is not None:
             self._guarded('leave()', self._room.leave, player)
-            if announce and was_published:
+            if announce:
                 # leave() finishes before other clients hear playerquit.
                 self._broadcast({'t': 'leave', 'id': player_id})
 
@@ -406,8 +413,6 @@ class _Server:
         if kind == 'own':
             self._handle_own(sock, player, message.get('slice'),
                              message.get('generation', 0))
-        elif player.id not in self._owner:
-            return
         elif kind == 'call':
             self._run_action(sock, player, message.get('action'),
                              message.get('data', {}))
@@ -423,11 +428,14 @@ class _Server:
             return
         conn.resync_at = now + RESYNC_COOLDOWN
         player_id = getattr(conn, 'player_id', None)
-        players = list(self._owner)
+        players = list(self._players)
         if player_id is not None and player_id not in players:
             players.append(player_id)
-        server = {pid: self._players[pid].state for pid in players}
-        self._send_to(conn, _snapshot(self._room.state, self._owner, server, players))
+        server = {pid: self._players[pid].state
+                  for pid in players if self._players[pid].state}
+        owners = {pid: self._owner[pid]
+                  for pid in players if pid in self._owner}
+        self._send_to(conn, _snapshot(self._room.state, owners, server, players))
         if player_id in self._owner:
             self._send_to(conn, {
                 't': 'reset',
@@ -521,7 +529,7 @@ class _Server:
             if correction:
                 self._generations[player.id] += 1
                 self._send_owner_reset(player)
-            self._publish_player(player)
+            self._broadcast(_state_set('owner', player.id, self._owner[player.id]), skip=sock)
         elif correction:
             self._reset_owner(player, accepted)
         else:
@@ -537,24 +545,15 @@ class _Server:
     def _reset_player(self, player: Player, fields: dict) -> None:
         if player.id not in self._players or player._conn is None:
             raise PydrawError('Player.reset(): this player is no longer connected.')
-        if player._joining:
-            updated = dict(self._owner.get(player.id, {}))
-            updated.update(fields)
-            self._validate_owner_replacement(player, updated, 'reset')
-            self._owner[player.id] = self._readonly_owner(updated)
-            return
         if not fields:
             return
         updated = dict(self._owner.get(player.id, {}))
         updated.update(fields)
         self._validate_owner_replacement(player, updated, 'reset')
-        if player.id not in self._owner:
-            self._generations[player.id] += 1
+        if player._joining:
             self._owner[player.id] = self._readonly_owner(updated)
-            self._send_owner_reset(player)
-            self._publish_player(player)
-        else:
-            self._reset_owner(player, updated)
+            return
+        self._reset_owner(player, updated)
 
     def _reset_owner(self, player: Player, slice_: dict) -> None:
         self._generations[player.id] += 1
@@ -567,7 +566,6 @@ class _Server:
         self._send_to(player._conn, {
             't': 'reset',
             'slice': self._owner.get(player.id, {}),
-            'published': player.id in self._owner,
             'generation': self._generations[player.id],
         })
 
@@ -588,15 +586,6 @@ class _Server:
             raise InvalidArgumentError(
                 f'Player.{method}(): owner fields must be network values.'
             )
-
-    def _publish_player(self, player: Player, snapshot_follows=False) -> None:
-        """Publish one player's initial state before announcing their arrival."""
-        sock = player._conn._sock
-        self._publish('server', player.id, player.state, self._server_shadow,
-                      f'player {player.id} state', skip=sock if snapshot_follows else None)
-        player._changes.take()
-        self._broadcast(_state_set('owner', player.id, self._owner[player.id]), skip=sock)
-        self._broadcast({'t': 'join', 'id': player.id}, skip=sock)
 
     def _guarded(self, what: str, function, *args, **kwargs):
         """Run one callback without taking down the serve loop."""
@@ -715,7 +704,7 @@ class _Server:
                 self._broadcast(_world_delete(key))
 
         for pid, player in self._players.items():
-            if player._joining or pid not in self._owner:
+            if player._joining:
                 continue
             if player._changes.take() or sweep:
                 self._publish('server', pid, player.state, self._server_shadow,
