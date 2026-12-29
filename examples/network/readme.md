@@ -16,6 +16,9 @@ switching games because these examples share port 5005.
 | [Pong](net_pong.py) | Move a paddle with the mouse. The Room controls the ball. | `python3 -m examples.network.net_pong` |
 | [Ships](net_ships.py) | Fly with the arrow keys and fire with Space. Each client tracks its own health. | `python3 -m examples.network.net_ships` |
 | [Ships v2](net_ships_v2.py) | Compare how the Room handles hits, health, scoring and respawns. | `python3 -m examples.network.net_ships_v2` |
+| [Starforge](net_starforge.py) | Full co-op wave defense & boss showcase with classes, abilities, revives, beacons, and Scenes. | `python3 -m examples.network.net_starforge` |
 
-To run Ships v2 on a separate server without a window, start
-`python3 -m pydraw.network examples.network.net_ships_v2:Arena` before opening the clients.
+To run Ships v2 or Starforge on a separate server without a window, start
+`python3 -m pydraw.network examples.network.net_ships_v2:Arena` (or
+`python3 -m pydraw.network examples.network.net_starforge:StarforgeRoom 5005 starforge`)
+before opening the clients.

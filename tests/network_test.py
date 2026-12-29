@@ -554,6 +554,57 @@ class FlagshipDemoTest(unittest.TestCase):
         self.assertEqual(player.slice, {'x': 700, 'y': 100, 'a': 225})
 
 
+class StarforgeDemoTest(unittest.TestCase):
+    """Load the Starforge showcase Room without opening a window and test core rules."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.room_class = _load_room('examples.network.net_starforge', 'StarforgeRoom')
+
+    def test_loads_room_without_opening_window_and_validates_rules(self):
+        self.assertTrue(issubclass(self.room_class, Room))
+        room = self.room_class()
+        broadcasts = []
+        room.broadcast = lambda name, **data: broadcasts.append((name, data))
+        room.clear_kept_events = lambda: 0
+        room.start()
+
+        class DummyPlayer:
+            def __init__(self, pid):
+                self.id = pid
+                self.state = {}
+                self.slice = {}
+                self.notices = []
+
+            def reset(self, **fields):
+                self.slice.update(fields)
+
+            def send(self, name, **data):
+                self.notices.append((name, data))
+
+        p1 = DummyPlayer(1)
+        room.players = [p1]
+        room.join(p1)
+        self.assertIsInstance(p1.slice['pos'], Location)
+        self.assertEqual(room.choose_role(p1, 'vanguard')['ok'], True)
+        self.assertEqual(p1.state['role'], 'vanguard')
+        self.assertEqual(room.choose_role(p1, 'unknown')['ok'], False)
+
+        # Wall clamping inside accept() pushes a position out of a cover pillar.
+        inside_pillar = {'pos': Location(260, 205), 'angle': 0.0}
+        corrected = room.accept(p1, inside_pillar, p1.slice)
+        self.assertIsNot(corrected, inside_pillar)
+        self.assertIsInstance(corrected['pos'], Location)
+
+        # Launching match enters Wave 1 and accepts valid tactical beacons.
+        self.assertEqual(room.start_match(p1)['ok'], True)
+        self.assertEqual(room.state['phase'], 'playing')
+        self.assertEqual(room.state['wave'], 1)
+        self.assertFalse(room.review_beacon(p1, {'kind': 'bogus', 'x': 100, 'y': 100}))
+        reviewed = room.review_beacon(p1, {'kind': 'defend', 'x': 400, 'y': 300})
+        self.assertEqual(reviewed, {'kind': 'defend', 'author': 1, 'x': 400, 'y': 300})
+
+
 class FakeScreen:
     """Just enough Screen for a Network: a frame hook and a handler registry."""
 
