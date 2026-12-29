@@ -534,27 +534,27 @@ class _Server:
             'player.slice is read-only -- the connected player owns it.',
         )
 
-    def _seed(self, player: Player, fields: dict) -> None:
-        if player.id not in self._players or player._conn is None:
-            raise PydrawError('Player.seed(): this player is no longer connected.')
-        if player.id in self._owner:
-            raise PydrawError(
-                'Player.seed() must be called before the owner slice is published.'
-            )
-        self._validate_owner_replacement(player, fields, 'seed')
-        self._owner[player.id] = self._readonly_owner(fields)
-        if not player._joining:
-            self._publish_player(player)
-
     def _reset_player(self, player: Player, fields: dict) -> None:
-        if player.id not in self._owner or player._conn is None:
-            raise PydrawError('Player.reset() needs a published, connected player.')
+        if player.id not in self._players or player._conn is None:
+            raise PydrawError('Player.reset(): this player is no longer connected.')
+        if player._joining:
+            updated = dict(self._owner.get(player.id, {}))
+            updated.update(fields)
+            self._validate_owner_replacement(player, updated, 'reset')
+            self._owner[player.id] = self._readonly_owner(updated)
+            return
         if not fields:
             return
-        updated = dict(self._owner[player.id])
+        updated = dict(self._owner.get(player.id, {}))
         updated.update(fields)
         self._validate_owner_replacement(player, updated, 'reset')
-        self._reset_owner(player, updated)
+        if player.id not in self._owner:
+            self._generations[player.id] += 1
+            self._owner[player.id] = self._readonly_owner(updated)
+            self._send_owner_reset(player)
+            self._publish_player(player)
+        else:
+            self._reset_owner(player, updated)
 
     def _reset_owner(self, player: Player, slice_: dict) -> None:
         self._generations[player.id] += 1

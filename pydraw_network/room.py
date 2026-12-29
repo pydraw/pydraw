@@ -134,7 +134,7 @@ class Room:
         """Called after every Player leaves when the room closes."""
 
     def join(self, player) -> None:
-        """Called on connect. Set player.state and optionally player.seed()."""
+        """Called on connect. Set player.state and optionally player.reset()."""
 
     def leave(self, player) -> None:
         """Called when a player disconnects. Prune any world data you keyed by id."""
@@ -208,12 +208,8 @@ class Player:
         """The player's last accepted, read-only owner slice."""
         return self._server._owner.get(self.id, _EMPTY_SLICE)
 
-    def seed(self, **fields) -> None:
-        """Publish the player's initial owner slice."""
-        self._server._seed(self, fields)
-
     def reset(self, **fields) -> None:
-        """Authoritatively reset fields in the player's owner slice."""
+        """Set initial client-owned fields in join(), or authoritatively reset them mid-game."""
         self._server._reset_player(self, fields)
 
     def send(self, name: str, **data) -> None:

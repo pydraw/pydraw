@@ -495,9 +495,6 @@ class FlagshipDemoTest(unittest.TestCase):
             self.slice = {'x': x, 'y': y, 'a': angle}
             self.state = {'hp': hp, 'kills': 0}
 
-        def seed(self, **fields):
-            self.slice = dict(fields)
-
         def reset(self, **fields):
             self.slice.update(fields)
 
@@ -547,6 +544,7 @@ class FlagshipDemoTest(unittest.TestCase):
 
     def test_join_sets_server_owned_health(self):
         player = self.Player(3, 0, 0)
+        player.slice = {}
         player.state = {}
         self.room.join(player)
         self.assertEqual(player.state['hp'], 100)
@@ -718,11 +716,12 @@ class PublicationTest(PublicationFixture):
 
         self.assertEqual(events, [])
 
-    def test_seed_is_available_before_network_returns(self):
+    def test_join_reset_is_available_before_network_returns(self):
         class Seeded(Room):
             def join(self, player):
                 player.state['hp'] = 100
-                player.seed(x=20, y=30)
+                player.reset(x=20)
+                player.reset(y=30)
 
         server = self.server(Seeded())
         seen = []
@@ -731,6 +730,7 @@ class PublicationTest(PublicationFixture):
             playerjoin=lambda pid: seen.append(dict(first.others())[pid]._merged()),
         )
         self.assertEqual(dict(first.mine), {'x': 20, 'y': 30, 'hp': 100})
+        self.assertEqual(first._generation, 0)
 
         _, second = self.join(server)
         self.assertEqual(dict(second.mine), {'x': 20, 'y': 30, 'hp': 100})
@@ -742,7 +742,7 @@ class PublicationTest(PublicationFixture):
         class ServerOwned(Room):
             def join(self, player):
                 player.state.update(x=10, y=15)
-                player.seed()
+                player.reset()
 
         server = self.server(ServerOwned())
         first_screen, first = self.join(server)
@@ -761,7 +761,7 @@ class StateProtocolTest(PublicationFixture):
                               'server:status': 'open', '1': 'one'}
 
             def join(self, player):
-                player.seed(x=10)
+                player.reset(x=10)
                 player.state['hp'] = 100
 
             @action
@@ -1042,7 +1042,7 @@ class AuthorityTest(PublicationFixture):
     def test_action_observes_pending_motion_and_event_observes_action_state(self):
         class Game(Room):
             def join(self, player):
-                player.seed(x=0)
+                player.reset(x=0)
 
             @action
             def fire(self, player):
@@ -1068,7 +1068,7 @@ class AuthorityTest(PublicationFixture):
     def test_failed_join_never_publishes_a_player(self):
         class Broken(Room):
             def join(self, player):
-                player.seed(x=2)
+                player.reset(x=2)
                 raise ValueError('no spawn')
 
         server = self.server(Broken())
@@ -1128,7 +1128,7 @@ class OwnerResetTest(unittest.TestCase):
 
     class Correcting(Room):
         def join(self, player):
-            player.seed(x=0, y=0, a=90)
+            player.reset(x=0, y=0, a=90)
 
         def accept(self, player, proposed, current):
             if proposed.get('x', 0) < 0:
@@ -3330,7 +3330,7 @@ class BrokenAcceptTest(PublicationFixture):
         class Game(Room):
             def join(self, player):
                 player.state['hp'] = 100
-                player.seed(x=1)
+                player.reset(x=1)
 
             def accept(self, player, proposed, current):
                 if proposed['x'] == 2:

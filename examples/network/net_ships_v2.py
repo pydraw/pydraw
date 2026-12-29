@@ -63,7 +63,7 @@ class Arena(Room):
         player.state['hp'] = 100
         player.state['kills'] = 0
         x, y, a = SPAWNS[(player.id - 1) % len(SPAWNS)]
-        player.seed(x=x, y=y, a=a)
+        player.reset(x=x, y=y, a=a)
 
     def _respawn(self, player):
         x, y, a = SPAWNS[(player.id - 1) % len(SPAWNS)]
