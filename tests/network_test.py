@@ -124,6 +124,58 @@ class ClientBoundaryTest(unittest.TestCase):
             class Arena: pass
         """))
 
+    def test_top_level_for_loop_building_data_is_not_a_boundary(self):
+        self.assertEqual(self.boundary("""
+            SPAWNS = []
+            for i in range(4):
+                SPAWNS.append((i * 100, 100))
+            class Arena: pass
+            screen = Screen(800, 600)
+        """), 3)
+
+    def test_top_level_for_loop_creating_screen_is_a_boundary(self):
+        self.assertEqual(self.boundary("""
+            for _ in range(1):
+                Screen(800, 600)
+            class Arena: pass
+        """), 0)
+
+    def test_annotations_and_function_bodies_referencing_screen_are_not_boundaries(self):
+        self.assertEqual(self.boundary("""
+            screen: Screen | None = None
+            def draw(s: Screen, n: Network | None = None) -> Screen:
+                return Screen(800, 600)
+            class Arena: pass
+            screen = Screen(800, 600)
+        """), 3)
+
+    def test_annotated_assignment_calling_screen_is_a_boundary(self):
+        self.assertEqual(self.boundary("""
+            screen: Screen = Screen(800, 600)
+            class Arena: pass
+        """), 0)
+
+    def test_default_argument_calling_screen_is_a_boundary(self):
+        self.assertEqual(self.boundary("""
+            def draw(s=Screen(800, 600)):
+                pass
+            class Arena: pass
+        """), 0)
+
+    def test_main_guard_body_is_skipped_and_attribute_calls_are_boundaries(self):
+        self.assertIsNone(self.boundary("""
+            class Arena: pass
+            if __name__ == '__main__':
+                screen = Screen(800, 600)
+                while True:
+                    pass
+        """))
+        self.assertEqual(self.boundary("""
+            import pydraw
+            class Arena: pass
+            s = pydraw.Screen(800, 600)
+        """), 2)
+
 
 class LoadRoomTest(LoaderFixture):
     """The rule: everything above your Screen line is the server half."""
@@ -167,6 +219,49 @@ class LoadRoomTest(LoaderFixture):
         below = self.write('order_b', self.game(below=self.HELPER))
         self.assertEqual(self.hp(_load_room(above, 'Arena')),
                          self.hp(_load_room(below, 'Arena')))
+
+    def test_top_level_for_loop_and_annotations_above_room_load(self):
+        module = self.write('setup_loop', """
+            from pydraw import Screen
+            from pydraw.network import Network, Room
+
+            TABLE = []
+            for i in range(4):
+                TABLE.append(i * 25)
+
+            cached_screen: Screen | None = None
+
+            def make_ui(s: Screen, n: Network | None = None):
+                return Screen(800, 600)
+
+            class Arena(Room):
+                def join(self, player):
+                    player.state['hp'] = TABLE[3]
+
+            screen = Screen(800, 600, 'game')
+            net = Network(screen, room=Arena)
+        """)
+        self.assertEqual(self.hp(_load_room(module, 'Arena')), 75)
+
+    def test_main_guarded_client_code_does_not_run(self):
+        module = self.write('main_guarded', """
+            from pydraw import Screen
+            from pydraw.network import Network, Room
+
+            RAN_MAIN = []
+
+            class Arena(Room):
+                def join(self, player):
+                    player.state['hp'] = 50
+
+            if __name__ == '__main__':
+                RAN_MAIN.append(True)
+                screen = Screen(800, 600, 'game')
+                net = Network(screen, room=Arena)
+        """)
+        room_class = _load_room(module, 'Arena')
+        self.assertEqual(self.hp(room_class), 50)
+        self.assertEqual(sys.modules[module].RAN_MAIN, [])
 
     @staticmethod
     def hp(room_class):
@@ -273,6 +368,58 @@ class LoaderRefusalTest(LoaderFixture):
         with self.assertRaises(PydrawError) as caught:
             _load_room('no_such_game_module', 'Arena')
         self.assertIn('no module named', str(caught.exception))
+
+    def test_room_inside_main_guard_explains_top_level_requirement(self):
+        module = self.write('room_in_main', """
+            from pydraw.network import Room
+
+            if __name__ == '__main__':
+                class Arena(Room):
+                    pass
+        """)
+        with self.assertRaises(PydrawError) as caught:
+            _load_room(module, 'Arena')
+        self.assertIn('not a class defined at the top level', str(caught.exception))
+
+    def test_aliased_network_is_caught_by_backstop_and_restored(self):
+        import pydraw_network.client as client_module
+        module = self.write('aliased_net', """
+            from pydraw.network import Network as Net, Room
+
+            net = Net(None)
+
+            class Arena(Room):
+                pass
+        """)
+        before_client = client_module.Network
+        before_pkg = pydraw_network.Network
+        before_pub = pydraw.network.Network
+        with self.assertRaises(PydrawError) as caught:
+            _load_room(module, 'Arena')
+        self.assertIn('tried to start a Network client', str(caught.exception))
+        self.assertIs(client_module.Network, before_client)
+        self.assertIs(pydraw_network.Network, before_pkg)
+        self.assertIs(pydraw.network.Network, before_pub)
+
+    def test_transitive_helper_using_client_global_is_reported(self):
+        module = self.write('transitive_missing', """
+            from pydraw import *
+            from pydraw.network import *
+
+            def compute():
+                return LATE_VALUE
+
+            class Arena(Room):
+                def join(self, player):
+                    player.state['hp'] = compute()
+
+            screen = Screen(800, 600, 'game')
+            LATE_VALUE = 42
+        """)
+        with self.assertRaises(PydrawError) as caught:
+            _load_room(module, 'Arena')
+        self.assertIn('`LATE_VALUE`', str(caught.exception))
+        self.assertIn('below your Screen', str(caught.exception))
 
 
 class LoaderEnvironmentTest(LoaderFixture):
