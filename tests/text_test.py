@@ -194,7 +194,9 @@ class TextMethodTest(unittest.TestCase):
         self.assertIsInstance(self.text.rotation(), (int, float))
 
     def test_lookat_invalid(self):
-        self.assertRaises(InvalidArgumentError, self.text.lookat, 42)
+        for bad in (42, (), (10,), (10, 20, 30), (True, 20), ('a', 20)):
+            with self.subTest(bad=bad):
+                self.assertRaises(InvalidArgumentError, self.text.lookat, bad)
 
     def test_center_getter(self):
         center = self.text.center()

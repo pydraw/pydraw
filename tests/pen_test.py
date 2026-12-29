@@ -41,6 +41,14 @@ class PenTest(unittest.TestCase):
         self.assertEqual(pen.move(5, 6), Location(35, 46))
         self.assertEqual(pen.move(5, 6), Location(40, 52))
 
+    def test_drawing_rejects_non_bool(self):
+        pen = Pen(self.screen, 10, 20)
+        for bad in ('no', 1, 0):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InvalidArgumentError):
+                    pen.drawing(bad)
+                self.assertFalse(pen.drawing())
+
     def test_rejects_unknown_movement_keywords(self):
         pen = Pen(self.screen, 10, 20)
         pen.start()

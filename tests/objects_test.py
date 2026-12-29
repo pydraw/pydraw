@@ -400,6 +400,9 @@ class MethodTest(unittest.TestCase):
             self.assertIsInstance(obj.angleto((200, 200)), float)
             other = build(self.screen, Rectangle, x=300, y=300)
             self.assertIsInstance(obj.angleto(other), float)
+            for bad in ((), (10,), (10, 20, 30), (True, 20), ('a', 20)):
+                with self.subTest(obj=type(obj).__name__, bad=bad):
+                    self.assertRaises(InvalidArgumentError, obj.angleto, bad)
 
     def test_lookat(self):
         for obj in self.each():
@@ -434,6 +437,20 @@ class MethodTest(unittest.TestCase):
             obj.border(Color('black'), fill=False)             # color + fill kwarg
             self.assertEqual(obj.border(), Color('black'))
             self.assertEqual(obj.fill(), False)
+
+    def test_border_validates_all_arguments_before_mutating(self):
+        for obj in self.each():
+            before = (obj.border(), obj.border_width(), obj.fill())
+            for call in (
+                lambda: obj.border(Color('blue'), width='bad'),
+                lambda: obj.border(Color('blue'), width=True),
+                lambda: obj.border(Color('blue'), width=5, fill='no'),
+                lambda: obj.border(Color('blue'), width=5, fill=1),
+            ):
+                with self.subTest(obj=type(obj).__name__):
+                    with self.assertRaises(InvalidArgumentError):
+                        call()
+                    self.assertEqual((obj.border(), obj.border_width(), obj.fill()), before)
 
     def test_border_width(self):
         for obj in self.each():

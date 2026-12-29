@@ -4714,6 +4714,7 @@ class Pen:
     def drawing(self, drawing: bool = None) -> bool:
         """Get or set whether moving the pen draws a stroke."""
         if drawing is not None:
+            verify(drawing, bool)
             if drawing and not self._drawing:
                 self.start()
             elif not drawing and self._drawing:
@@ -5421,7 +5422,7 @@ class Renderable(Object):
                 f'Renderable#angleto(): expected a Renderable or Location; received {type(obj)} ({obj!r}).'
             )
 
-        location = Location(obj[0], obj[1])
+        location = Location(obj)
         # theta = -math.atan2(location.x() - self.x(), location.y() - self.y()) - math.radians(self.rotation())
         theta = math.atan2(location.y() - self.center().y(), location.x() - self.center().x()) \
                 - math.radians(self.rotation()) + math.pi / 2
@@ -5492,18 +5493,16 @@ class Renderable(Object):
         :return: The Color of the border
         """
 
-        update = False
+        verify(color, (Color, None), width, (float, int, None), fill, (bool, None))
 
+        update = False
         if color is not None:
-            verify(color, Color)
             self._border = color
             update = True
         if fill is not None:
-            verify(fill, bool)
             self._fill = fill
             update = True
         if width is not None:
-            verify(width, (float, int))
             self._border_width = width
             update = True
 
@@ -7036,8 +7035,8 @@ class Image(Renderable):
         :return: None
         """
 
+        verify(angle_diff, (float, int))
         if angle_diff != 0:
-            verify(angle_diff, (float, int))
             self._angle += angle_diff
             self.update(True)
 
@@ -7718,7 +7717,7 @@ class Text(CustomRenderable):
                 f'Text#lookat(): expected a Renderable or Location; received {type(obj)} ({obj!r}).'
             )
 
-        location = Location(obj[0], obj[1])
+        location = Location(obj)
 
         theta = math.atan2(location.y() - self.center().y(), location.x() - self.center().x()) - math.radians(self.rotation())
         theta = math.degrees(theta) + 90
@@ -8210,23 +8209,36 @@ class Line(Object):
 
         verify_keywords(kwargs, ('point',), 'Line#lookat()', case_sensitive=False)
         point = 2
+        positional_point = False
 
         if len(args) >= 1 and (type(args[0]) is tuple or type(args[0]) is Location):
+            if len(args) > 2:
+                raise InvalidArgumentError('Line#lookat(): too many positional arguments.')
             location = Location(args[0])
-
-            if len(args) > 1 and type(args[1]) is int:
+            if len(args) == 2:
+                if type(args[1]) is not int:
+                    raise InvalidArgumentError('Line#lookat(): point must be an int.')
                 point = args[1]
+                positional_point = True
         elif len(args) >= 2 and all(type(arg) is float or type(arg) is int for arg in args[:2]):
+            if len(args) > 3:
+                raise InvalidArgumentError('Line#lookat(): too many positional arguments.')
             location = Location(args[0], args[1])
-
-            if len(args) > 2 and type(args[2]) is int:
+            if len(args) == 3:
+                if type(args[2]) is not int:
+                    raise InvalidArgumentError('Line#lookat(): point must be an int.')
                 point = args[2]
+                positional_point = True
         else:
             raise InvalidArgumentError(
                 'Line#lookat(): expected a tuple/Location or two numbers (x, y).'
             )
 
         for name, value in kwargs.items():
+            if positional_point:
+                raise InvalidArgumentError(
+                    "Line#lookat(): got multiple values for argument 'point'."
+                )
             if type(value) is not int:
                 raise InvalidArgumentError('Line#lookat(): point must be an int.')
 

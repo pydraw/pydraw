@@ -296,6 +296,23 @@ class LineTest(unittest.TestCase):
         with self.assertRaises(InvalidArgumentError):
             line.lookat(0, 10, endpoint=2)
 
+    def test_lookat_rejects_invalid_or_extra_positional_arguments(self):
+        line = Line(self.screen, 0, 0, 10, 0)
+        before = (line.pos1().clone(), line.pos2().clone())
+        for call in (
+            lambda: line.lookat((0, 10), 'bad'),
+            lambda: line.lookat((0, 10), True),
+            lambda: line.lookat((0, 10), 1, 'extra'),
+            lambda: line.lookat((0, 10), 1, point=2),
+            lambda: line.lookat(0, 10, 'bad'),
+            lambda: line.lookat(0, 10, True),
+            lambda: line.lookat(0, 10, 1, 'extra'),
+            lambda: line.lookat(0, 10, 1, point=2),
+        ):
+            with self.assertRaises(InvalidArgumentError):
+                call()
+            self.assertEqual(line.location(), before)
+
     def test_rotation(self):
         line = Line(self.screen, 0, 0, 10, 0)
         self.assertAlmostEqual(line.rotation(), 180.0)

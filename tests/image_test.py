@@ -363,6 +363,11 @@ class ImagePILMethodTest(unittest.TestCase):
         self.img.rotation(10)
         self.img.rotate(20)
         self.assertEqual(self.img.rotation(), 30)
+        for bad in (False, True, '10'):
+            with self.subTest(bad=bad):
+                with self.assertRaises(InvalidArgumentError):
+                    self.img.rotate(bad)
+                self.assertEqual(self.img.rotation(), 30)
 
     def test_transform_setter(self):
         self.img.transform((70, 40, 15))
