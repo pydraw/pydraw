@@ -74,8 +74,11 @@ screen.exit()
 The first copy of `Network(screen)` hosts the game. Later copies join it.
 `net.mine` holds the values you control. Each `screen.update()` exchanges
 changes with the host. The loop uses each player's ID to reuse the same
-oval across frames. Close the second window and its dot disappears from
-the first. Closing the host ends the game for everyone.
+oval across frames. Closing the game window automatically closes `Network`
+and stops any locally hosted `Room`, so looping with `while net.connected():`
+exits cleanly if the window closes, the host quits, or the connection drops.
+Close the second window and its dot disappears from the first. Closing the
+host ends the game for everyone.
 
 **Try it.** Change the orange dots to green in one copy. The players still
 agree on the positions because each copy chooses its own colors.
@@ -171,16 +174,29 @@ Each field has one writer. A single player can have fields from both sources.
 A client might own `x`, `y`, and `angle`, while the Room owns `health`. Client
 code reads all four fields from the same entity. Remote and server-managed fields
 are read-only, including nested dictionaries, lists and `Location` objects.
-Fields set in `join()` are available as soon as `Network(...)` returns.
-Once a client owns a field, the Room can correct it with `player.reset()`.
+Fields set in `join()` (through `player.state` or `player.reset()`) are
+available as soon as `Network(...)` returns. The Room can also call
+`player.reset()` later to teleport or correct client-owned fields.
 
-Network state stores its own copy of a location. Move the stored value to
-share a change with the other players.
+When you assign a `Location`, `list`, or `dict` into `net.mine`, `self.state`,
+or `player.state`, pyDraw stores its own tracked copy inside the network state.
+Changing an old local variable afterward does **not** send an update — mutate
+the stored value directly or reassign the field.
 
 ```python
-net.mine['position'] = Location(10, 15)
-net.mine['position'].move(5, 0)
+# Wrong: `pos` is a separate local object, so moving it does not update net.mine.
+pos = Location(10, 15)
+net.mine['pos'] = pos
+pos.move(5, 0)
+
+# Right: mutate the stored copy or reassign the field.
+net.mine['pos'].move(5, 0)
+# or: net.mine['pos'] = pos
 ```
+
+The same rule applies to `list` and `dict` values: edit the stored container
+(for example, `net.mine['items'].append('key')` or `self.state['scores']['1'] = 5`)
+or reassign the whole field.
 
 Use string keys in network dictionaries, even inside lists. For example,
 write `scores[str(player.id)] = 10`. Names like `'player:1'` and
@@ -225,14 +241,23 @@ in both copies and predict which clicks will count. In
 [Pong](examples/network/net_pong.py), look for the action that moves a paddle
 and the Room code that decides when someone scores.
 
-An action runs later on the server. Returning a dictionary announces its result to
-the other clients through `networkevent`. Returning nothing keeps it private.
+An action runs later on the server. Returning a dictionary sends a private
+`networkevent` (with `sender=None`) **only back to the calling client** — useful
+for confirmations, rejections, or personal results. Returning nothing (`None`)
+sends no event. When every player needs to hear about what happened (for
+example, drawing another player's shot), call `self.broadcast('event_name', ...)`
+inside the action.
 
-If you move and call `net.call('fire')` in the same frame, the client sends
-your movement first, even between scheduled updates. Calls made before your
-first publication wait for it. The Room sends state changes before announcing
-the action result. Check the calling client's terminal for an unknown action,
-a missing `@action` decorator or incorrect arguments.
+For responsive controls, you can either wait for the server's broadcast to draw
+everyone's shot, or — as an optional client-side prediction optimization — draw
+your own shot immediately on keypress and skip your own broadcast in
+`networkevent` with `if data['shooter'] != net.id:`.
+
+Calls and events send as soon as you are connected. If you write to `net.mine`
+and call `net.call('fire')` in the same frame, the client flushes your movement
+first, even between scheduled updates. The Room sends state changes before any
+action reply or broadcast. Check the calling client's terminal for an unknown
+action, a missing `@action` decorator or incorrect arguments.
 
 ## Level 5. Advanced multiplayer
 
@@ -248,9 +273,12 @@ motion looks on that screen. The Room still receives the same coordinates.
 ### Smoothing
 
 Keep local movement immediate and interpolate remote positions between updates.
+`net.smooth()` interpolates both numeric fields (`x`, `y`) and `Location`
+fields (such as `net.smooth('cursor')`), while `net.smooth_angle()` handles
+degrees.
 
 ```python
-net.smooth('x', 'y')
+net.smooth('x', 'y')       # or net.smooth('cursor') for a Location field
 net.smooth_angle('angle')
 ```
 
@@ -280,7 +308,7 @@ class Arena(Room):
         player.state['health'] = 100
         player.state['score'] = 0
         x, y = SPAWNS[(player.id - 1) % len(SPAWNS)]
-        player.seed(x=x, y=y)
+        player.reset(x=x, y=y)
 
     def leave(self, player):
         print('left:', player.id)
@@ -300,7 +328,7 @@ class Arena(Room):
         x, y = SPAWNS[(player.id - 1) % len(SPAWNS)]
         player.state['health'] = 100
         player.reset(x=x, y=y)
-        return {'player': player.id}
+        self.broadcast('respawn', player=player.id)
 
     @event('chat')
     def review_chat(self, player, data):
@@ -316,15 +344,6 @@ Select the Room when connecting and call its exposed action by name.
 net = Network(screen, room=Arena)
 net.call('respawn')
 ```
-
-### `player.seed()`
-
-`seed()` publishes the initial client-owned state during `join()`. Those fields are
-already in `net.mine` when `Network(...)` returns, and the client owns them after
-initialization.
-
-Without `seed()`, the client publishes its initial `net.mine` on the first
-frame. Call `seed()` only once, before publication.
 
 ### `Room.accept()`
 
@@ -345,18 +364,25 @@ You can also edit `proposed` in place and return it. For example,
 `proposed['x'] = max(0, proposed['x'])` corrects the sender and every observer.
 If the reviewer raises an exception or returns an invalid value, the Room
 keeps the last accepted state. After a rejected first update, the player stays
-hidden until the client writes again and the Room accepts the update.
+connected in `net.players`, but stays out of `net.others()` (unless they have
+`player.state` fields) until the client writes again and the Room accepts the
+update.
 
 ### `player.reset()`
 
-Use `reset()` to change client-owned fields after publication.
+`player.reset()` sets or overwrites client-owned fields from the Room. Only the
+supplied fields change. It has two uses:
+
+- **In `join(player)`:** sets initial client-owned fields (such as spawn
+  coordinates) so they are already in `net.mine` when `Network(...)` returns.
+  The client owns and updates those fields normally afterward.
+- **Mid-game (in an `@action` or `tick()`):** authoritatively overwrites the
+  supplied client-owned fields for respawns, teleports, or corrections. Older
+  client movement cannot undo it, and remote smoothing resets automatically.
 
 ```python
 player.reset(x=400, y=300)
 ```
-
-Only the supplied fields change. It is intended for respawns, teleports, and server
-corrections. Older client movement cannot undo it.
 
 ### Server-owned state
 
@@ -409,6 +435,8 @@ In a one-file game, the Room and anything it uses must appear above the first
 | `has no action` | Check the spelling in `net.call()` and the list of available actions in the calling client's terminal. |
 | A method needs `@action` | Decorate the method only if players should be able to call it. |
 | A field is read-only | Ask the Room to change its field through an action. Write your own movement into `net.mine`. |
+| `KeyError` on `net.mine[...]` or `player[...]` | Initialize all fields before the game loop (or in `Room.join()`), or use `.get('field', default)` / `'field' in player`. The error lists the fields that are currently present. |
+| `sent more than ... messages in a second` | Calling `net.call()` or `net.send()` inside `mousemove` on a high-polling-rate mouse can exceed `Room.message_limit` (600/s). Store movement in `net.mine` (automatically rate-limited) or sample the mouse once per frame in your main loop and send only when the value changed (for example, `if y != last_y:`). |
 | Mouse or network callbacks never run | Define the handlers above `screen.listen()` and keep calling `screen.update()` or use `screen.loop()`. |
 
 For example, `net.call('colect')` in Coin collector prints this hint.
@@ -445,12 +473,13 @@ If you specify `game`, every copy must use that same name.
 | `net.id` | This player's numeric id |
 | `net.mine` | Your player data, with writable client-owned fields |
 | `net.state` | Read-only shared Room state |
-| `net.players` | This player and visible remote player ids |
-| `net.others()` | Iterate over read-only remote entities |
+| `net.players` | All connected player ids (including yours) |
+| `net.others()` | Iterate over read-only remote entities that have at least one field |
 | `net.send(name, **data)` | Send an event to other clients |
 | `net.call(action, **data)` | Call an `@action` on the Room |
-| `net.smooth(*fields)` | Interpolate remote numeric fields |
+| `net.smooth(*fields)` | Interpolate remote numeric and `Location` fields |
 | `net.smooth_angle(*fields)` | Interpolate remote degree fields |
+| `net.clear_smoothing(player=None)` | Reset remote interpolation after a teleport |
 | `net.connected()` | Check whether the connection is alive |
 | `net.close()` | Close the client and any Room it hosts |
 
@@ -459,13 +488,12 @@ If you specify `game`, every copy must use that same name.
 | API | Purpose |
 | --- | --- |
 | `self.state` | Writable shared world state |
-| `self.players` | Every connected `Player`, including unpublished players |
+| `self.players` | Every connected `Player` |
 | `self.player(id)` | Find a connected player |
 | `self.broadcast(name, **data)` | Send an event to everyone |
 | `player.state` | Writable server-managed fields for one player |
 | `player.slice` | Last accepted, read-only client-owned state |
-| `player.seed(**fields)` | Publish initial client-owned state |
-| `player.reset(**fields)` | Correct published client-owned fields |
+| `player.reset(**fields)` | Set initial client-owned fields in `join()`, or reset them mid-game |
 | `player.send(name, **data)` | Send an event to one player |
 | `player.resync()` | Send one player a fresh snapshot |
 
@@ -487,8 +515,9 @@ net = Network(screen, room=Game, rate=30,
 
 ### Player callbacks
 
-A player becomes visible when the Room seeds their state or the client
-publishes its first frame, even when `net.mine` is empty.
+`net.players`, `playerjoin`, and `playerquit` track every connected player as
+soon as `Room.join()` succeeds — even in event-only games that never write to
+`net.mine`.
 
 ```python
 def playerjoin(player_id):
@@ -503,8 +532,11 @@ def disconnected(reason):
     print('Lost connection:', reason)
 ```
 
-`net.players` contains your id and visible remote player ids. `net.others()` yields
-only remote players whose owner state is ready to read.
+`net.others()` yields only remote players that have at least one owner
+(`net.mine`) or server (`player.state`) field, so event-only or
+not-yet-initialized players do not show up as empty entities. Reading a missing
+field from `net.mine` or a remote entity raises a `KeyError` that lists the
+available fields and reminds you to initialize it or use `.get()`.
 
 `disconnected` runs once if your own connection fails. Without this handler,
 the reason appears in the terminal. Calling `net.close()` yourself is safe
@@ -518,13 +550,17 @@ inside a callback and skips this notification.
 4. `leave(player)` runs once when that player disconnects.
 5. `stop()` runs after the remaining players leave during shutdown.
 
-`Room.players` can briefly contain an unpublished player, but clients do not see
-that player or receive `playerjoin` until its first owner state exists.
+Once `join(player)` succeeds, the player joins `net.players` and other clients
+receive `playerjoin`, even if the player never writes to `net.mine`. A remote
+player appears in `net.others()` once it has at least one client-owned or
+`player.state` field.
 
 ## Technical overview
 
 `screen.update()` pumps the client connection after input and before the active
-Scene updates. The same frame hook runs in `screen.loop()`. Local writes take
+Scene updates. The same frame hook runs in `screen.loop()`. Closing the window
+automatically closes `Network` and stops any locally hosted `Room`, so loops
+guarded by `while net.connected():` exit cleanly. Local writes take
 effect immediately, and the latest complete owner state is sent at the
 configured `rate`.
 

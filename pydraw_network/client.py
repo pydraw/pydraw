@@ -169,9 +169,10 @@ class Network:
 
     def smooth(self, *fields: str) -> None:
         """
-        Interpolate numeric fields of other players between updates.
+        Interpolate numeric and ``Location`` fields of other players between updates.
 
             net.smooth('x', 'y')
+            net.smooth('cursor')
 
         Calls add fields; they do not replace earlier ones. Use ``smooth_angle``
         for headings, and do not smooth gameplay state such as health.
