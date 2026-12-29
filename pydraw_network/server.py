@@ -679,16 +679,19 @@ class _Server:
             self._report(f'action {action!r}')
             return
 
-        # Broadcast the Room's outcome, not the client's request.
+        # Send the Room's reply back to the calling client; call
+        # self.broadcast() inside the action to tell everyone.
         if isinstance(announcement, dict):
             _check_keys(announcement)
             self._sync()
-            self._broadcast({'t': 'event', 'player': player.id,
-                             'name': action, 'data': announcement}, skip=sock)
+            conn = self._conns.get(sock)
+            if conn is not None and conn.alive:
+                self._send_to(conn, {'t': 'event', 'name': action,
+                                     'data': announcement})
         elif announcement is not None:
             print(f'net: action {action!r} returned {type(announcement).__name__}; '
-                  f'return a dict to tell the other players, or nothing to keep it '
-                  f'private', flush=True)
+                  f'return a dict to reply to the caller, call self.broadcast() '
+                  f'to tell everyone, or return nothing', flush=True)
 
     # -- state sync ---------------------------------------------------------
 

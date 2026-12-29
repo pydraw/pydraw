@@ -84,7 +84,7 @@ class Arena(Room):
                 player.state['kills'] += 1
                 self._respawn(other)
 
-        return {'shooter': player.id}
+        self.broadcast('fire', shooter=player.id)
 
 
 # --- The client: write my ship, read everyone else --------------------------
@@ -140,7 +140,8 @@ def keyup(key):
 
 
 def networkevent(name, data, sender):
-    if name == 'fire' and data['shooter'] in sprites:
+    # We already drew our own shot immediately on keypress; only draw others here.
+    if name == 'fire' and data['shooter'] != net.id and data['shooter'] in sprites:
         draw_fire_line(sprites[data['shooter']][0])
 
 

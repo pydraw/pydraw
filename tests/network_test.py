@@ -487,6 +487,8 @@ class FlagshipDemoTest(unittest.TestCase):
 
     def setUp(self):
         self.room = self.room_class()
+        self.broadcasts = []
+        self.room.broadcast = lambda name, **data: self.broadcasts.append((name, data))
         self.room.start()
 
     class Player:
@@ -512,6 +514,7 @@ class FlagshipDemoTest(unittest.TestCase):
                                      self.Player(2, 100, 40))
         self.room.fire(shooter)
         self.assertEqual(target.state['hp'], 80)
+        self.assertEqual(self.broadcasts, [('fire', {'shooter': 1})])
 
     def test_misses_a_ship_out_of_range(self):
         shooter, target = self.arena(self.Player(1, 100, 100),
@@ -1048,22 +1051,29 @@ class AuthorityTest(PublicationFixture):
             def fire(self, player):
                 self.state['shot'] = player.slice['x']
                 player.state['score'] = 1
+                self.broadcast('fire', shooter=player.id, x=player.slice['x'])
                 return {'x': player.slice['x']}
 
         server = self.server(Game())
-        a, owner = self.join(server)
-        seen = []
+        caller_seen, watcher_seen = [], []
 
-        def on_event(name, data, sender):
-            seen.append((data['x'], watcher.state.get('shot'),
-                         dict(watcher.others())[sender].get('score')))
+        def on_caller(name, data, sender):
+            if name == 'fire' and 'shooter' not in data:
+                caller_seen.append((data['x'], owner.state.get('shot'),
+                                    owner.mine.get('score')))
 
-        b, watcher = self.join(server, networkevent=on_event)
+        def on_watcher(name, data, sender):
+            watcher_seen.append((data['x'], watcher.state.get('shot'),
+                                 dict(watcher.others())[data['shooter']].get('score')))
+
+        a, owner = self.join(server, networkevent=on_caller)
+        b, watcher = self.join(server, networkevent=on_watcher)
         owner._next_own = time.perf_counter() + 60
         owner.mine['x'] = 7
         owner.call('fire')
         self.pump([a, b], 20)
-        self.assertEqual(seen, [(7, 7, 1)])
+        self.assertEqual(caller_seen, [(7, 7, 1)])
+        self.assertEqual(watcher_seen, [(7, 7, 1)])
 
     def test_failed_join_never_publishes_a_player(self):
         class Broken(Room):
@@ -1557,7 +1567,7 @@ class LifecycleTest(unittest.TestCase):
         replacement.stop()
 
 class AnnounceByReturnTest(unittest.TestCase):
-    """What a Room action returns is what the other players are told happened."""
+    """Returning a dict from an @action replies only to the calling client."""
 
     class Announcing(Room):
         @action
@@ -1565,12 +1575,16 @@ class AnnounceByReturnTest(unittest.TestCase):
             return {'shooter': player.id, 'hit': 7}
 
         @action
+        def shout(self, player):
+            self.broadcast('shout', shooter=player.id)
+
+        @action
         def quiet(self, player):
             return None                       # a private request, like paddle_move
 
         @action
         def confused(self, player):
-            return 'not a dict'               # should be reported, not broadcast
+            return 'not a dict'               # should be reported, not sent
 
     def setUp(self):
         self.server = _Server(self.Announcing(), free_port())
@@ -1603,22 +1617,26 @@ class AnnounceByReturnTest(unittest.TestCase):
             time.sleep(1 / 60)
         return caller_heard, other_heard, caller.id
 
-    def test_a_returned_dict_reaches_the_others(self):
-        _, other_heard, caller_id = self.call('fire')
-        self.assertEqual(other_heard,
-                         [('fire', {'shooter': caller_id, 'hit': 7}, caller_id)])
+    def test_a_returned_dict_reaches_only_the_caller(self):
+        caller_heard, other_heard, caller_id = self.call('fire')
+        self.assertEqual(caller_heard,
+                         [('fire', {'shooter': caller_id, 'hit': 7}, None)])
+        self.assertEqual(other_heard, [])
 
-    def test_the_caller_is_skipped(self):
-        """They asked for it and drew it locally; an echo would double the tracer."""
-        caller_heard, _, _ = self.call('fire')
-        self.assertEqual(caller_heard, [])
+    def test_broadcast_inside_action_reaches_everyone(self):
+        caller_heard, other_heard, caller_id = self.call('shout')
+        expected = [('shout', {'shooter': caller_id}, None)]
+        self.assertEqual(caller_heard, expected)
+        self.assertEqual(other_heard, expected)
 
     def test_returning_nothing_stays_private(self):
-        _, other_heard, _ = self.call('quiet')
+        caller_heard, other_heard, _ = self.call('quiet')
+        self.assertEqual(caller_heard, [])
         self.assertEqual(other_heard, [])
 
     def test_returning_a_non_dict_announces_nothing(self):
-        _, other_heard, _ = self.call('confused')
+        caller_heard, other_heard, _ = self.call('confused')
+        self.assertEqual(caller_heard, [])
         self.assertEqual(other_heard, [])
 
 
