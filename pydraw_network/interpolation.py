@@ -4,6 +4,7 @@ from collections import deque
 import time
 
 from pydraw.errors import InvalidArgumentError
+from pydraw.location import Location
 
 SMOOTH_SNAPSHOTS = 3    # render this many replication intervals behind the room
 SMOOTH_HISTORY = 12     # enough room for jitter without unbounded pose retention
@@ -163,12 +164,20 @@ class _Interpolation:
             blended = {}
             for field in fields:
                 start, end = older.get(field), newer.get(field)
-                if isinstance(start, (int, float)) and isinstance(end, (int, float)):
+                if (isinstance(start, (int, float)) and not isinstance(start, bool)
+                        and isinstance(end, (int, float)) and not isinstance(end, bool)):
                     if field in angle_fields:
                         delta = (end - start + 180) % 360 - 180
                         blended[field] = (start + delta * share) % 360
                     else:
                         blended[field] = start + (end - start) * share
+                elif (field not in angle_fields
+                        and isinstance(start, Location)
+                        and isinstance(end, Location)):
+                    blended[field] = Location(
+                        start.x() + (end.x() - start.x()) * share,
+                        start.y() + (end.y() - start.y()) * share,
+                    )
                 elif end is not None:
                     blended[field] = end          # nothing sensible to blend
             self.blend[pid] = blended

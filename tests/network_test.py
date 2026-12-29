@@ -2156,6 +2156,59 @@ class SmoothingTest(unittest.TestCase):
         self.assertEqual(history[0][1]['x'], 20)
         self.assertEqual(self.net._owner[2]['x'], 20)
 
+    def test_locations_interpolate_at_midpoint_and_endpoints(self):
+        self.net.smooth('pos')
+        self.arrive({'pos': Location(0, 10)}, 10.0)
+        self.arrive({'pos': Location(100, 210)}, 11.0)
+
+        with patch('pydraw_network.interpolation.time.perf_counter', return_value=9.6):
+            self.net._interpolation._blend_others()
+        start = self.entity()['pos']
+        self.assertIsInstance(start, Location)
+        self.assertEqual(start, Location(0, 10))
+
+        with patch('pydraw_network.interpolation.time.perf_counter', return_value=10.6):
+            self.net._interpolation._blend_others()
+        mid = self.entity()['pos']
+        self.assertIsInstance(mid, Location)
+        self.assertAlmostEqual(mid.x(), 50.0, places=6)
+        self.assertAlmostEqual(mid.y(), 110.0, places=6)
+
+        with patch('pydraw_network.interpolation.time.perf_counter', return_value=12.1):
+            self.net._interpolation._blend_others()
+        end = self.entity()['pos']
+        self.assertIsInstance(end, Location)
+        self.assertEqual(end, Location(100, 210))
+
+    def test_booleans_are_not_interpolated_as_floats(self):
+        self.net.smooth('alive')
+        self.arrive({'alive': True}, 10.0)
+        self.arrive({'alive': False}, 11.0)
+
+        with patch('pydraw_network.interpolation.time.perf_counter', return_value=10.6):
+            self.net._interpolation._blend_others()
+        self.assertIs(self.entity()['alive'], False)
+
+    def test_location_in_smooth_angle_falls_back_safely(self):
+        self.net.smooth_angle('facing')
+        self.arrive({'facing': Location(0, 0)}, 10.0)
+        self.arrive({'facing': Location(10, 20)}, 11.0)
+
+        with patch('pydraw_network.interpolation.time.perf_counter', return_value=10.6):
+            self.net._interpolation._blend_others()
+        value = self.entity()['facing']
+        self.assertIsInstance(value, Location)
+        self.assertEqual(value, Location(10, 20))
+
+    def test_location_mixed_with_other_type_falls_back_to_end(self):
+        self.net.smooth('pos')
+        self.arrive({'pos': Location(0, 0)}, 10.0)
+        self.arrive({'pos': 'teleporting'}, 11.0)
+
+        with patch('pydraw_network.interpolation.time.perf_counter', return_value=10.6):
+            self.net._interpolation._blend_others()
+        self.assertEqual(self.entity()['pos'], 'teleporting')
+
     def test_distinct_server_frames_in_one_pump_remain_distinct_samples(self):
         now = time.perf_counter()
         self.net._interpolation._pending_pose_samples = {}
