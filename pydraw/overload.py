@@ -48,6 +48,7 @@ def _toposort(edges):
         L - an ordered list of nodes that satisfy the dependencies of edges
     >>> _toposort({1: (2, 3), 2: (3, )})
     [1, 2, 3]
+
     Closely follows the wikipedia page [2]
     [1] Kahn, Arthur B. (1962), "Topological sorting of large networks",
     Communications of the ACM
@@ -195,12 +196,18 @@ class VariadicSignatureMeta(type):
     """
 
     def __getitem__(self, variadic_type):
-        if not (isinstance(variadic_type, (type, tuple)) or type(variadic_type)):
-            raise ValueError("Variadic types must be type or tuple of types"
-                             " (Variadic[int] or Variadic[(int, float)]")
+        if isinstance(variadic_type, type):
+            variadic_type = (variadic_type,)
+        elif not (
+            isinstance(variadic_type, tuple)
+            and variadic_type
+            and all(isinstance(item, type) for item in variadic_type)
+        ):
+            raise ValueError(
+                "Variadic types must be a type or non-empty tuple of types "
+                "(Variadic[int] or Variadic[(int, float)])."
+            )
 
-        if not isinstance(variadic_type, tuple):
-            variadic_type = variadic_type,
         return VariadicSignatureType(
             'Variadic[%s]' % typename(variadic_type),
             (),
@@ -213,10 +220,10 @@ class Variadic(metaclass=VariadicSignatureMeta):
     representing a specific variadic signature.
     Examples
     --------
-    >>> Variadic[int]  # any number of int arguments
-    <class 'multipledispatch.variadic.Variadic[int]'>
-    >>> Variadic[(int, str)]  # any number of one of int or str arguments
-    <class 'multipledispatch.variadic.Variadic[(int, str)]'>
+    >>> Variadic[int].__name__  # any number of int arguments
+    'Variadic[int]'
+    >>> Variadic[(int, str)].__name__  # any number of one of int or str arguments
+    'Variadic[(int, str)]'
     >>> issubclass(int, Variadic[int])
     True
     >>> issubclass(int, Variadic[(int, str)])
@@ -454,7 +461,7 @@ class Dispatcher(object):
     >>> f(3.0)
     2.0
     """
-    __slots__ = '__name__', 'name', 'funcs', '_ordering', '_cache', 'doc'
+    __slots__ = '__name__', 'name', 'funcs', '_ordering', '_cache', 'doc', '_min_args'
 
     def __init__(self, name, doc=None):
         self.name = self.__name__ = name
@@ -462,6 +469,10 @@ class Dispatcher(object):
         self.doc = doc
 
         self._cache = {}
+        # signature -> number of leading required (non-default) parameters,
+        # so a call with fewer args can still match when the omitted trailing
+        # parameters are optional. See dispatch_iter().
+        self._min_args = {}
 
     def register(self, *types, **kwargs):
         """ register dispatcher with new implementation
@@ -516,6 +527,27 @@ class Dispatcher(object):
             if all(ann is not Parameter.empty for ann in annotations):
                 return annotations
 
+    @classmethod
+    def _required_arg_count(cls, func):
+        """ Count leading positional parameters that have no default.
+
+        These are the arguments a caller must supply; parameters after them are
+        optional, which lets a shorter call match a longer signature. Returns
+        None if the function's signature can't be introspected.
+        """
+        params = cls.get_func_params(func)
+        if params is None:
+            return None
+
+        Parameter = inspect.Parameter
+        count = 0
+        for param in params:
+            if param.kind in (Parameter.POSITIONAL_ONLY,
+                              Parameter.POSITIONAL_OR_KEYWORD):
+                if param.default is Parameter.empty:
+                    count += 1
+        return count
+
     def add(self, signature, func):
         """ Add new types/method pair to dispatcher
         >>> D = Dispatcher('add')
@@ -523,10 +555,11 @@ class Dispatcher(object):
         >>> D.add((float, float), lambda x, y: x + y)
         >>> D(1, 2)
         3
-        >>> D(1, 2.0)
+        >>> D(1, 2.0)  # doctest: +IGNORE_EXCEPTION_DETAIL
         Traceback (most recent call last):
         ...
         NotImplementedError: Could not find signature for add: <int, float>
+
         When ``add`` detects a warning it calls the ``on_ambiguity`` callback
         with a dispatcher/itself, and a set of ambiguous type signature pairs
         as inputs.  See ``ambiguity_warn`` for an example.
@@ -571,7 +604,12 @@ class Dispatcher(object):
             else:
                 new_signature.append(typ)
 
-        self.funcs[tuple(new_signature)] = func
+        sig = tuple(new_signature)
+        self.funcs[sig] = func
+        required = self._required_arg_count(func)
+        # Fall back to the full length (exact-match only) when introspection
+        # fails, so an un-inspectable func never gains looser matching.
+        self._min_args[sig] = required if required is not None else len(sig)
         self._cache.clear()
 
         try:
@@ -640,6 +678,7 @@ class Dispatcher(object):
         4
         >>> print(inc.dispatch(float))
         None
+
         See Also:
           ``multipledispatch.conflict`` - module to determine resolution order
         """
@@ -664,6 +703,19 @@ class Dispatcher(object):
                     result = self.funcs[signature]
                     yield result
 
+        # Default-honoring fallback: allow a call to match a *longer* signature
+        # when the omitted trailing parameters are optional (have defaults) and
+        # the supplied prefix matches. This is strictly additive -- it only ever
+        # considers signatures longer than the call (len > n), which the passes
+        # above never match, so no existing dispatch result changes.
+        for signature in self.ordering:
+            m = len(signature)
+            if m <= n or isvariadic(signature[-1]):
+                continue
+            if self._min_args.get(signature, m) <= n and \
+                    all(issubclass(typ, sig) for typ, sig in zip(types, signature)):
+                yield self.funcs[signature]
+
     def resolve(self, types):
         """ Deterimine appropriate implementation for this type signature
         .. deprecated:: 0.4.4
@@ -683,6 +735,10 @@ class Dispatcher(object):
         self.funcs = d['funcs']
         self._ordering = ordering(self.funcs)
         self._cache = dict()
+        self._min_args = {}
+        for sig, func in self.funcs.items():
+            required = self._required_arg_count(func)
+            self._min_args[sig] = required if required is not None else len(sig)
 
     @property
     def __doc__(self):
@@ -731,12 +787,28 @@ def source(func):
     return s
 
 
+class _BoundMethodDispatcher(object):
+    """Per-instance bound view of a MethodDispatcher without mutating descriptor state."""
+    __slots__ = ('_dispatcher', 'obj', 'cls')
+
+    def __init__(self, dispatcher, obj, cls):
+        self._dispatcher = dispatcher
+        self.obj = obj
+        self.cls = cls
+
+    def __call__(self, *args, **kwargs):
+        return self._dispatcher(self.obj, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._dispatcher, name)
+
+
 class MethodDispatcher(Dispatcher):
     """ Dispatch methods based on type signature
     See Also:
         Dispatcher
     """
-    __slots__ = ('obj', 'cls')
+    __slots__ = ()
 
     @classmethod
     def get_func_params(cls, func):
@@ -745,17 +817,21 @@ class MethodDispatcher(Dispatcher):
             return itl.islice(sig.parameters.values(), 1, None)
 
     def __get__(self, instance, owner):
-        self.obj = instance
-        self.cls = owner
-        return self
+        if instance is None:
+            return self
+        return _BoundMethodDispatcher(self, instance, owner)
 
-    def __call__(self, *args, **kwargs):
-        types = tuple([type(arg) for arg in args])
-        func = self.dispatch(*types)
-        if not func:
-            raise NotImplementedError('Could not find signature for %s: <%s>' %
-                                      (self.name, str_signature(types)))
-        return func(self.obj, *args, **kwargs)
+    def __call__(self, instance, *args, **kwargs):
+        types = tuple(type(arg) for arg in args)
+        try:
+            func = self._cache[types]
+        except KeyError:
+            func = self.dispatch(*types)
+            if not func:
+                raise NotImplementedError('Could not find signature for %s: <%s>' %
+                                          (self.name, str_signature(types)))
+            self._cache[types] = func
+        return func(instance, *args, **kwargs)
 
 
 def str_signature(sig):
@@ -803,11 +879,13 @@ def overload(*types, **kwargs):
     4
     >>> f(3.0)
     2.0
+
     Specify an isolated namespace with the namespace keyword argument
     >>> my_namespace = dict()
     >>> @overload(int, namespace=my_namespace)
     ... def foo(x):
     ...     return x + 1
+
     Dispatch on instance methods within classes
     >>> class MyClass(object):
     ...     @overload(list)

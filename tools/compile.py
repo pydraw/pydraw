@@ -4,51 +4,77 @@
 # Author: Noah Coetsee
 ##################################
 
-import os
+import ast
 import time
 
+
 time_start = time.time()
-
-input_module = 'pydraw'
-input_files = []
-
+input_files = [
+    'pydraw/overload.py',
+    'pydraw/errors.py',
+    'pydraw/util.py',
+    'pydraw/color.py',
+    'pydraw/location.py',
+    'pydraw/events.py',
+    'pydraw/render.py',
+    'pydraw/runtime.py',
+    'pydraw/backends/tk.py',
+    'pydraw/screen.py',
+    'pydraw/scene.py',
+    'pydraw/objects.py',
+    'pydraw/compound.py',
+]
 header_file = 'tools/header.txt'
-
-# open the __init__.py file to read the order in which to write the module
-with open(os.path.join(input_module, '__init__.py'), 'r') as file:
-    for line in file:
-        import_location = line.split(' ')[1]
-
-        # get rid of the pydraw. in 'from pydraw.<file>'
-        import_location = import_location.replace(input_module + '.', '')
-
-        input_files.append(os.path.join(input_module, import_location + '.py'))
-        print(f'Detected Subpackage {import_location} in module: {input_module}')
+output_file = 'compiled/pydraw.py'
 
 
-output_file = f'compiled/{input_module}.py'
+def version():
+    with open('setup.py', 'r') as setup:
+        for line in setup:
+            if line.strip().startswith('version'):
+                return line.split('"')[1]
+    return 'x.x.x'
 
+
+def public_exports():
+    """Copy the package's public API without importing the installed package."""
+    with open('pydraw/__init__.py', encoding='utf-8') as package:
+        source = package.read()
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == '__all__'
+                for target in node.targets):
+            return ast.get_source_segment(source, node)
+    raise ValueError('pydraw/__init__.py must define __all__')
+
+
+def inline(source):
+    lines = []
+    for line in source.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith('from pydraw') or stripped.startswith('import pydraw'):
+            indent = line[:len(line) - len(stripped)]
+            lines.append(indent + '# ' + stripped)
+        else:
+            lines.append(line.rstrip())
+    return '\n'.join(lines).rstrip()
+
+
+package_version = version()
+exports = public_exports()
 with open(output_file, 'w') as output:
     with open(header_file, 'r') as header:
-        header_txt = header.read()
-        header_txt += '\n'
-
-        version = 'x.x.x'
-        with open('setup.py', 'r') as setup:
-            for line in setup:
-                if line.strip().startswith('version'):
-                    version = line.split('"')[1]
-
-        header_txt = header_txt.replace('{version}', version)
-        output.write(header_txt)
+        output.write(header.read().replace('{version}', package_version))
+        output.write('\n\n')
 
     for input_file in input_files:
-        with open(input_file, 'r') as file:
-            # Replace any module-import statements. It doesn't matter now.
-            filtered = file.read().replace(f'from {input_module}', f'# from {input_module}')
-            filtered = filtered.replace(f'import {input_module}', f'# import {input_module}')
-            filtered = filtered.replace('{version}', '1.0.0')
-            output.write(filtered)
-            output.write('\n\n')  # double space between files.
+        print('Inlining {}'.format(input_file))
+        with open(input_file, 'r') as source:
+            output.write(inline(source.read()))
+            output.write('\n\n')
 
-print(f'\nCompilation completed in {time.time() - time_start}s')
+    # Override the extension modules' own __all__ declarations.
+    output.write(f'__version__ = {package_version!r}\n')
+    output.write(exports + '\n')
+
+print('\nCompilation completed in {}s'.format(time.time() - time_start))

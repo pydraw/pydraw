@@ -1,10 +1,13 @@
-import turtle
-import tkinter as tk
 import inspect
+import math
 import time
+from typing import Optional
 
 from pydraw import Color
 from pydraw import Location
+from pydraw.events import InputEvent
+from pydraw.render import RenderQueue
+from pydraw.runtime import BackendTerminated, ScreenConfig, _create_screen_backend
 from pydraw.util import *
 
 INPUT_TYPES = [
@@ -17,105 +20,10 @@ INPUT_TYPES = [
     'keypress'
 ]
 
-ALPHABET = [
-    'a',
-    'b',
-    'c',
-    'd',
-    'e',
-    'f',
-    'g',
-    'h',
-    'i',
-    'j',
-    'k',
-    'l',
-    'm',
-    'n',
-    'o',
-    'p',
-    'q',
-    'r',
-    's',
-    't',
-    'u',
-    'v',
-    'w',
-    'x',
-    'y',
-    'z',
-]
+def _default_runtime():
+    from pydraw.backends.tk import TkRuntime
 
-UPPER_ALPHABET = []
-for letter in ALPHABET:
-    UPPER_ALPHABET.append(letter.upper())
-
-KEYS = [
-           '1',
-           '2',
-           '3',
-           '4',
-           '5',
-           '6',
-           '7',
-           '8',
-           '9',
-           '0',
-
-           '!',
-           '@',
-           '#',
-           '$',
-           '%',
-           '^',
-           '&',
-           '*',
-           '(',
-           ')',
-
-           '-',
-           '_',
-
-           '`',
-           '~',
-
-           '_',
-           '=',
-           '+',
-           '\\',
-           '|',
-           '<',
-           '>'
-           '/',
-           '?',
-
-           '.',
-           ',',
-           '',
-           '\'',
-           'Return',
-           'Caps_Lock',
-
-           'Up',
-           'Down',
-           'Left',
-           'Right',
-
-           'space',
-           'Shift_L',
-           'Shift_R',
-           'Control_L',
-           'Control_R',
-           'BackSpace'
-       ] + ALPHABET + UPPER_ALPHABET
-
-BUTTONS = [
-    1,
-    2,
-    3
-]
-
-BORDER_CONSTANT = 10
+    return TkRuntime()
 
 
 class Screen:
@@ -124,69 +32,47 @@ class Screen:
     the window that is created. Sort of like a canvas.
     """
 
-    _TERMINATING = False
-
     def __init__(self, width: int = 800, height: int = 600, title: str = "pydraw"):
         verify(width, int, height, int, title, str)
 
-        self._screen = turtle.Screen()
-        self._turtle = turtle
-        self._canvas = self._screen.cv
-        self._root = self._canvas.winfo_toplevel()
+        self._backend = _create_screen_backend(
+            ScreenConfig(width, height, title),
+            _default_runtime,
+        )
 
         self._width = width
         self._height = height
 
-        self._time = None
+        # Timing state used by sleep(delta=True). The completed-frame timestamp
+        # measures delta time; the deadline keeps frame pacing from drifting.
+        self._last_frame_time = None
+        self._next_frame_time = None
 
-        # The only thing on the canvas is itself, so we prevent anything stupid from happening.
-        # self._canvas.configure(scrollregion=self._canvas.bbox("all"))
-        self._turtle.mode('logo')
-        self._screen.setup(width + BORDER_CONSTANT, height + BORDER_CONSTANT)
-        self._screen.screensize(width, height)
-        # self._screen.setup(width + BORDER_CONSTANT, height + BORDER_CONSTANT)
-        # self._canvas.configure(width=self._root.winfo_width(), height=self._root.winfo_height())
-        # self.update()
-        # This was not necessary as the canvas will align with the window's dimensions as set in the above line.
-
-        self._root.resizable(False, False)  # No resizing!
-
-        self._screen.title(title)
         self._title = title
         self._color = Color('white')
+        self._has_background_image = False
+        self._backend.set_background(self._color.rgb())
 
         self._objects = []  # Store objects on the screen :)
+        self._pens = set()  # Pens with retained strokes, including standalone pens.
+        self._render_queue = RenderQueue()
         self._fullscreen = False
-
-        self._screen.colormode(255)
+        self._updating = False
+        self._looping = False
 
         # store the mouse position
         self._mouse = Location(0, 0)
         self._gridlines = []
-        self._gridstate = False  # grid is disabled by default
+        self._gridstate = None  # None until configured, then visible or hidden.
 
         self._helpers = []
-        self._helperstate = 0
-
-        # By default we want to make sure that all objects are drawn instantly.
-        self._screen.tracer(0)
-        self._screen.update()
 
         self._scene = None  # We store our current Scene.
-
-        # import atexit
-        # self._root.protocol('WM_DELETE_WINDOW', self._exit_handler)
-        # atexit.register(self._exit_handler)
-
-        # --- #
-
-        def onclose():
-            Screen._TERMINATING = True
-            self._root.destroy()
-
-        self._root.protocol("WM_DELETE_WINDOW", onclose)
+        self._pending_scene = None
+        self._scene_frame_time = None
 
         self.registry = {}  # The input function registry (stores input callbacks)
+        self._pointer_cache = {}
 
     def title(self, title: str = None) -> str:
         """
@@ -198,35 +84,48 @@ class Screen:
 
         if title is not None:
             verify(title, str)
+            self._call_backend('set_title', title)
             self._title = title
-            self._screen.title(title)
 
         return self._title
 
     def color(self, color: Color = None) -> Color:
         """
-        Set the background color of the screen.
+        Get or set the background color. Setting a color replaces any background
+        picture, even when reusing the current color. Reading it leaves the picture in place.
 
-        :param color: the color to set the background to
-        :return: None
+        :param color: the background color. Color.NONE is unsupported.
+        :return: The current background color.
         """
 
         if color is not None:
-            verify(color, Color)
+            Color._require_solid(color, 'Screen.color()')
+            self._call_backend('set_background', color.rgb())
+            if self._has_background_image:
+                self._call_backend('set_background_image', None)
+                self._has_background_image = False
             self._color = color
-            self._screen.bgcolor(color.__value__())
         return self._color
 
     def picture(self, pic: str) -> None:
         """
-        Set the background picture of the screen.
+        Set the background picture. It survives clear, reset and Scene changes
+        until another picture or an explicit background color replaces it.
 
-        :param pic: the path to said picture from the file
+        On Tk, PNG and GIF work directly. JPEG files require Pillow
+        (``pip install pillow``). If loading fails, the previous background
+        stays in place. Catch ``PydrawError`` to handle the failure and continue.
+
+        :param pic: path to the background image
+        :raises InvalidArgumentError: if the path is invalid or Tk cannot read the file
+        :raises UnsupportedError: if the image requires an unavailable dependency or exceeds Pillow's size limit
         :return: None
         """
 
-        verify(pic, str)
-        self._screen.bgpic(pic)
+        if type(pic) is not str:
+            raise InvalidArgumentError('Screen.picture(): expected an image path.')
+        self._call_backend('set_background_image', pic)
+        self._has_background_image = True
 
     def resize(self, width: int, height: int) -> None:
         """
@@ -240,16 +139,8 @@ class Screen:
         """
 
         verify(width, int, height, int)
-        # noinspection PyBroadException
-        print(f'{width}, {height}')
-        self._screen.screensize(width, height)
-        # self._root.wm_geometry("%dx%d" % (width, height))
-
-        self._screen.update()
-        # try:
-        #
-        # except:
-        #     pass
+        self._call_backend('resize', width, height)
+        self._check_open()
 
     def size(self) -> (int, int):
         """
@@ -259,37 +150,22 @@ class Screen:
         :return: a tuple containing the width and height of the WINDOW
         """
 
-        # noinspection PyBroadException
-        try:
-            return self._screen.window_width(), self._screen.window_height()
-        except:
-            return -1, -1  # Again, trying to avoid showing errors due to tkinter shutting down.
+        return self._call_backend('window_size')
+
+    def _dims(self) -> tuple:
+        """Return the last known canvas dimensions, including during Scene.stop()."""
+
+        return self._backend.canvas_size()
 
     def width(self) -> int:
-        """
-        Returns the width of the CANVAS within the screen. Important.
+        """Return the width of the drawing canvas in pixels."""
 
-        :return: an integer representing the width of the canvas
-        """
-
-        # noinspection PyBroadException
-        try:
-            return self._screen.getcanvas().winfo_width() - BORDER_CONSTANT
-        except:
-            return -1  # Just return -1 because tkinter is shutting down
+        return self._dims()[0]
 
     def height(self) -> int:
-        """
-        Returns the height of the CANVAS within the screen. Important.
+        """Return the height of the drawing canvas in pixels."""
 
-        :return:
-        """
-
-        # noinspection PyBroadException
-        try:
-            return self._screen.getcanvas().winfo_height() - BORDER_CONSTANT
-        except:
-            return -1  # Just return -1 because tkinter is shutting down
+        return self._dims()[1]
 
     def center(self) -> Location:
         """
@@ -355,123 +231,102 @@ class Screen:
         :param cancel_text: The text displayed on the cancel button, defaults to 'Cancel'
         :return: True if accept was pressed, False if cancel was pressed
         """
-        from tkinter.simpledialog import SimpleDialog
-
         verify(text, str, title, str, accept_text, str, cancel_text, str)
+        result = self._call_backend('alert', text, title, accept_text, cancel_text)
+        self._check_open()
+        return result
 
-        alert = SimpleDialog(self._root,
-                             text=text,
-                             buttons=[accept_text, cancel_text],
-                             default=0,
-                             cancel=1,
-                             title=title)
-        return alert.go()
-
-    def prompt(self, text: str, title: str = 'Prompt') -> str:
+    def prompt(self, text: str, title: str = 'Prompt') -> Optional[str]:
         """
         Prompts the user for keyboard input
 
-        :param: text the text to prompt the user with
-        :param: title the title of the dialog box
-        :return: None
+        :param text: The message shown above the input field.
+        :param title: The title of the dialog box.
+        :return: the entered text, or None if the prompt was cancelled
         """
 
         verify(text, str, title, str)
 
-        text = self._screen.textinput(title, text)
-
-        self._screen.listen()  # keep us nice and listening :)
-        return text
+        response = self._call_backend('prompt', text, title)
+        self._call_backend('listen')
+        return response
 
     def grid(self, rows: int = None, cols: int = None, cellsize: tuple = (50, 50), helpers: bool = True):
+        """Draw a grid, replacing any existing grid.
+
+        ``rows`` divides the height and ``cols`` divides the width. For an
+        unspecified count, use the corresponding spacing in ``cellsize``
+        (width, height). Each cell must span at least one pixel per axis.
+        Set ``helpers=False`` to hide coordinate labels.
+
+        Use ``grid(cellsize=(80, 40))`` for cells 80 pixels wide and 40 pixels
+        tall. Grid lines and labels are preserved by :meth:`clear` and removed
+        by :meth:`reset`.
+        """
         from pydraw import Line, Text
 
-        verify(rows, int, cols, int, cellsize, tuple, helpers, bool)
+        verify(rows, (int, None), cols, (int, None), cellsize, tuple, helpers, bool)
+        width, height = self.width(), self.height()
+        if rows is not None and not 1 <= rows <= height:
+            raise InvalidArgumentError('Screen#grid(): rows must be between 1 and the screen height.')
+        if cols is not None and not 1 <= cols <= width:
+            raise InvalidArgumentError('Screen#grid(): cols must be between 1 and the screen width.')
+        if len(cellsize) != 2 or any(
+                type(step) not in (int, float) or not 1 <= step < math.inf for step in cellsize):
+            raise InvalidArgumentError('Screen#grid(): expected a finite cell width and height of at least 1 pixel.')
 
-        if len(self._gridlines) > 0:
-            [line.remove() for line in self._gridlines]
-            self._gridlines.clear()
-        if len(self._helpers) > 0:
-            [helper.remove() for helper in self._helpers]
-            self._helpers.clear()
+        def divisions(extent, count, step):
+            if count is not None:
+                for i in range(1, count):
+                    yield extent * i / count
+            else:
+                for i in range(1, math.ceil(extent / step)):
+                    yield step * i
+
+        self._clear_grid()
         self._gridstate = True
+        textsize = max(1, int((width + height / 2) / 70))
 
-        if rows is not None:
-            cellsize = (self.height() / rows, cellsize[1])
-        if cols is not None:
-            cellsize = (cellsize[0], self.width() / cols)
-
-        if helpers:
-            textsize = int((self.width() + self.height() / 2) / 70)  # Text size is proportionate to screensize.
-
-        for row in range(int(cellsize[1]), int(self.height()), int(cellsize[1])):
-            line = Line(self, Location(0, row), Location(self.width(), row),
-                        color=Color('lightgray'))
+        def draw(start, end, label, x, y):
+            line = Line(self, start, end, color=Color('lightgray'))
             self._gridlines.append(line)
-            self._objects.remove(line)  # Don't want this in our objects list :)
-
+            self._objects.remove(line)
             if helpers:
-                helper = Text(self, str(row), 15, row, color=Color('gray'), size=textsize)
+                helper = Text(self, f'{label:g}', x, y, color=Color('gray'), size=textsize)
                 helper.move(-helper.width() / 2, -helper.height() / 2)
                 self._helpers.append(helper)
                 self._objects.remove(helper)
 
-        for col in range(int(cellsize[0]), int(self.width()), int(cellsize[0])):
-            line = Line(self, Location(col, 0), Location(col, self.height()),
-                        color=Color('lightgray'))
-            self._gridlines.append(line)
-            self._objects.remove(line)  # Don't want this in our objects list :)
+        for row in divisions(height, rows, cellsize[1]):
+            draw((0, row), (width, row), row, 15, row)
+        for col in divisions(width, cols, cellsize[0]):
+            draw((col, 0), (col, height), col, col, 10)
 
-            if helpers:
-                helper = Text(self, str(col), col, 10, color=Color('gray'), size=textsize)
-                helper.move(-helper.width() / 2, -helper.height() / 2)
-                self._helpers.append(helper)
-                self._objects.remove(helper)
+    def _clear_grid(self):
+        for items in (self._gridlines, self._helpers):
+            for item in items:
+                item.remove()
+            items.clear()
+        self._gridstate = None
 
     def toggle_grid(self, value=None):
+        """Toggle grid visibility, or explicitly show (``True``) or hide (``False``) it."""
+        verify(value, (bool, None))
         if value is None:
             value = not self._gridstate
+        if self._gridstate is None:
+            if value:
+                self.grid()
+            return
 
-        if len(self._gridlines) == 0:
-            self.grid()  # Create a grid if one does not exist.
-
-        [line.visible(value) for line in self._gridlines]
-        [helper.visible(value) for helper in self._helpers]
+        for item in self._gridlines + self._helpers:
+            item.visible(value)
+        self._gridstate = value
 
     def gridlines(self) -> tuple:
-        """
-        Allows you to retrieve the lines of the grid, but note that you cannot modify them!
-
-        :return: a tuple (immutable list) of the gridlines.
-        """
+        """Return the grid's lines as a tuple, excluding coordinate labels."""
 
         return tuple(self._gridlines)
-
-    def _redraw_grid(self):
-        """
-        An internal method to redraw the grid to the screen after screen.clear() is called.
-        """
-        from pydraw import Line, Text
-
-        new_lines = []
-        for line in self._gridlines:
-            new_line = Line(self, line.pos1(), line.pos2(), color=line.color())
-            line.remove()
-            self._objects.remove(new_line)  # Still don't want this in the main objects list.
-            new_lines.append(new_line)
-
-        new_helpers = []
-        for helper in self._helpers:
-            new_helper = Text(self, helper.text(), helper.x(), helper.y(), color=helper.color(), size=helper.size())
-            helper.remove()
-            self._objects.remove(new_helper)
-            new_helpers.append(new_helper)
-
-        self._gridlines.clear()
-        self._gridlines = new_lines
-
-        self._helpers.clear()
-        self._helpers = new_helpers
 
     def grab(self, filename: str = None) -> str:
         """
@@ -490,21 +345,7 @@ class Screen:
         if not filename.endswith('.png'):
             filename += '.png'
 
-        # noinspection PyBroadException
-        try:
-            from PIL import ImageGrab
-
-            # We need to get the exact canvas coordinates. (bruh)
-            x1 = self._root.winfo_rootx() + self._canvas.winfo_x() + BORDER_CONSTANT
-            y1 = self._root.winfo_rooty() + self._canvas.winfo_y() + BORDER_CONSTANT
-            x2 = x1 + self.width() - BORDER_CONSTANT
-            y2 = y1 + self.height() - BORDER_CONSTANT
-
-            ImageGrab.grab().crop((x1, y1, x2, y2)).save(filename)
-            return filename
-        except:
-            raise UnsupportedError('As PIL is not installed, you cannot grab the screen! '
-                                   'Install Pillow via: \'pip install pillow\'.')
+        return self._call_backend('grab', filename)
 
     def fullscreen(self, fullscreen: bool = None) -> bool:
         """
@@ -519,8 +360,7 @@ class Screen:
 
         if fullscreen is not None:
             verify(fullscreen, bool)
-            self._fullscreen = fullscreen
-            self._root.attributes("-fullscreen", fullscreen)
+            self._fullscreen = self._call_backend('set_fullscreen', fullscreen)
             self.update()
 
         return self._fullscreen
@@ -529,17 +369,36 @@ class Screen:
         from pydraw import Object
 
         if not isinstance(obj, Object):
-            raise InvalidArgumentError(f'Expected an Objcet {obj}, instead got {type(obj)}.')
+            raise InvalidArgumentError(
+                f'Screen#front(): expected an Object; received {type(obj)} ({obj!r}).'
+            )
 
-        self._canvas.tag_raise(obj._ref)
+        self._render_queue.front(obj._render_id)
 
     def _back(self, obj) -> None:
         from pydraw import Object
 
         if not isinstance(obj, Object):
-            raise InvalidArgumentError(f'Expected an Objcet {obj}, instead got {type(obj)}.')
+            raise InvalidArgumentError(
+                f'Screen#back(): expected an Object; received {type(obj)} ({obj!r}).'
+            )
 
-        self._canvas.tag_lower(obj._ref)
+        self._render_queue.back(obj._render_id)
+
+    def _register_render_source(self, source, render_id=None):
+        return self._render_queue.register(source, render_id)
+
+    def _allocate_render_id(self):
+        return self._render_queue.allocate()
+
+    def _invalidate_render(self, render_id):
+        self._render_queue.invalidate(render_id)
+
+    def _translate_render_group(self, owner, render_ids, dx, dy):
+        self._render_queue.translate_group(owner, render_ids, dx, dy)
+
+    def _remove_render(self, render_id):
+        self._render_queue.remove(render_id)
 
     def _add(self, obj) -> None:
         """
@@ -558,24 +417,42 @@ class Screen:
         :param obj: the Object to add back.
         :return: None
         """
+        from pydraw import Object
+
+        if not isinstance(obj, Object):
+            raise InvalidArgumentError(
+                f'Screen#add(): expected an Object; received {type(obj)} ({obj!r}).'
+            )
+
+        if getattr(obj, '_screen', None) is not self:
+            raise InvalidArgumentError(
+                'Screen#add(): object does not belong to this Screen.'
+            )
 
         if obj in self._objects:
-            raise PydrawError(f'Cannot re-add object that is already in the object cache! {obj}: {type(obj)}')
+            raise PydrawError(
+                f'Screen#add(): object is already on this Screen: {type(obj)} ({obj!r}).'
+            )
 
         self._add(obj)
+        restore_render = getattr(obj, '_restore_render', None)
+        if restore_render is not None:
+            restore_render()
 
     # noinspection PyProtectedMember
     def remove(self, obj):
-        # self._screen.cv.delete(obj._ref)
-        try:
-            self._canvas.delete(obj._ref)
-            if obj in self._objects:
-                self._objects.remove(obj)
-            else:
-                # print('possible error here')
-                pass
-        except tk.TclError:
-            pass
+        """Remove an object and its trail. :meth:`add` restores the object without old strokes."""
+        pen = getattr(obj, '_pen', None)
+        if pen is not None and pen in self._pens:
+            pen.stop()
+            pen.clear()
+        render_id = getattr(obj, '_render_id', None)
+        if render_id is None:
+            render_id = getattr(obj, '_ref', None)
+        if render_id is not None:
+            self._remove_render(render_id)
+        if obj in self._objects:
+            self._objects.remove(obj)
 
     def objects(self) -> tuple:
         """
@@ -601,43 +478,55 @@ class Screen:
 
     def clear(self) -> None:
         """
-        Clears the screen.
+        Remove all registered user objects and stop and erase all Pen strokes.
+
+        Screen decorations such as grid lines and coordinate helpers are
+        preserved, as are the background color or image, input handlers, and
+        the active Scene. Use :meth:`reset` to also clear lifecycle, handler,
+        and decoration state.
 
         :return: None
         """
 
-        try:
-            for i in range(len(self._objects) - 1, -1, -1):
-                self._objects[i].remove()
-            # if self._gridstate:
-            #     self._redraw_grid()  # Redraw the grid if it was active.
-            self.color(self._color)  # Redraw the color of the screen.
-        except (tk.TclError, AttributeError):
-            pass
+        for i in range(len(self._objects) - 1, -1, -1):
+            self._objects[i].remove()
+        for pen in tuple(self._pens):
+            pen.stop()
+            pen.clear()
 
     def scene(self, scene=None):
         """
-        Apply a new scene to the screen!
+        Get or apply a Scene.
 
-        Note that this will override ALL previously registered input handlers.
+        Applying a Scene stops the current Scene, removes its registered user
+        objects, grid/helper decorations, and input handlers, then starts the
+        replacement. Screen background configuration is preserved. A
+        transition requested from an input handler or Scene update is deferred
+        until the frame boundary.
 
-        :param scene: The Scene to apply!
-        :return: None
+        :param scene: the Scene to apply, if any
+        :return: the requested Scene, or the active Scene when called without one
         """
         from pydraw import Scene
-
-        if not isinstance(scene, Scene):
-            raise InvalidArgumentError('You must pass a an object that extends Scene!')
 
         if scene is None:
             return self._scene
 
-        if self._scene is not None:
-            del self._scene
+        if not isinstance(scene, Scene):
+            raise InvalidArgumentError(
+                f'Screen#scene(): expected a Scene; received {type(scene)} ({scene!r}).'
+            )
 
-        self.reset()  # Clears screen and destroys all registered input handlers.
+        self._check_open()
+        if self._updating:
+            self._pending_scene = scene
+            return scene
 
-        # Defines all input methods from the Scene.
+        return self._apply_scene(scene)
+
+    def _apply_scene(self, scene):
+        self.reset()
+
         for (name, function) in inspect.getmembers(scene, predicate=inspect.ismethod):
             if name.lower() not in INPUT_TYPES:
                 continue
@@ -645,72 +534,202 @@ class Screen:
             self.registry[name.lower()] = function
 
         self._scene = scene
-        scene.activate(self)
+        self._listen()
+        try:
+            scene._activate(self)
+        except BaseException:
+            self.registry.clear()
+            self._pointer_cache.clear()
+            self._scene = None
+            self._scene_frame_time = None
+            if scene.screen() is self:
+                scene._screen = None
+            self.clear()
+            raise
+        return scene
+
+    def _apply_pending_scene(self):
+        scene = self._pending_scene
+        if scene is None:
+            return False
+
+        self._pending_scene = None
+        self._apply_scene(scene)
+        return True
+
+    def _update_scene(self):
+        if self._scene is None:
+            return
+
+        now = time.perf_counter()
+        if self._scene_frame_time is None:
+            dt = 0.0
+        else:
+            dt = now - self._scene_frame_time
+        self._scene_frame_time = now
+        self._scene._step(dt)
+
+    def _deactivate_scene(self):
+        scene = self._scene
+        self._scene = None
+        self._scene_frame_time = None
+        if scene is not None:
+            scene._deactivate()
 
     def reset(self) -> None:
         """
-        Resets the screen, removing all objects and input methods.
+        Reset lifecycle state, deactivating the Scene and removing registered
+        user objects, grid/helper decorations, and input handlers. Screen
+        background configuration is preserved.
 
         :return: None
         """
 
-        self.toggle_grid(False)
-        self._gridlines.clear()
-        for line in self._gridlines:
-            line.remove()
+        self._deactivate_scene()
+        self._pending_scene = None
 
-        for obj in self._helpers:
-            obj.remove()
-        self._helpers.clear()
-        self._helperstate = False
+        self._last_frame_time = None
+        self._next_frame_time = None
 
-        self.clear()
+        # Disable callbacks before removing objects. Tk may dispatch a queued
+        # input event while canvas state is being torn down; leaving the old
+        # registry live would let that event reach a scene whose objects have
+        # already been detached from this Screen.
         self.registry.clear()
+        self._pointer_cache.clear()
 
-    # @staticmethod
-    def sleep(self, delay: float, delta: bool = False) -> None:
+        self._clear_grid()
+        self.clear()
+
+    def sleep(self, delay: float, delta: bool = False) -> Optional[float]:
         """
-        Cause the program to sleep by calling `time.sleep(delay)`
+        Pause execution, optionally compensating for work done during the frame.
 
-        You can enable the 'deltaTime' feature by passing in the `delta` parameter is true, which will allow it
-        to calculate the time between `time.sleep(delay)`, and take that into account, reducing `delay` by that amount.
+        With ``delta=False``, this sleeps for the full delay and returns None.
+        With ``delta=True``, it sleeps only until the next frame deadline and
+        returns the actual duration of the completed frame in seconds. The
+        returned value is intended to be used as ``dt`` in the next frame.
 
-        :param delay: the delay in seconds to sleep by
-        :param delta: enable the deltaTime feature which will take processing time into account for sleep time
-        :return: None
+        The first delta-enabled call returns the requested delay because there
+        is no previous frame timestamp to measure. If execution falls more than
+        one frame behind, the deadline is reset so the loop does not run a burst
+        of catch-up frames.
+
+        :param delay: target frame duration in seconds
+        :param delta: whether to enable compensated frame pacing and return dt
+        :return: None normally, or the completed frame duration when delta=True
         """
 
-        if delta:
-            if self._time is None:
-                self._time = time.time()
-            else:
-                delay_offset = time.time() - self._time
-                self._time = time.time()
+        if type(delay) is not int and type(delay) is not float:
+            raise InvalidArgumentError(
+                f'Screen#sleep(): delay must be a number; received {type(delay)} ({delay!r}).'
+            )
+        if type(delta) is not bool:
+            raise InvalidArgumentError(
+                f'Screen#sleep(): delta must be a bool; received {type(delta)} ({delta!r}).'
+            )
 
-                # delay offset cases:
-                # 0 = no time has passed
-                # 0 < x < delay = some time has passed, subtract it from delay for deltaTime
-                # x > delay = more time has passed than our frame limit allows for, set delay to 0
+        original_delay = delay
+        try:
+            delay = float(delay)
+        except OverflowError:
+            raise InvalidArgumentError(
+                f'Screen#sleep(): delay must be finite and non-negative; received {original_delay!r}.'
+            )
 
-                if delay_offset > 0:
-                    delay = delay - delay_offset if delay >= delay_offset else 0
+        if delay < 0 or not math.isfinite(delay):
+            raise InvalidArgumentError(
+                f'Screen#sleep(): delay must be finite and non-negative; received {original_delay!r}.'
+            )
 
-        time.sleep(delay)
+        if not delta:
+            # A normal sleep breaks the delta-enabled frame sequence. Resetting
+            # prevents that wait from being counted as work if delta timing is
+            # enabled again later.
+            self._last_frame_time = None
+            self._next_frame_time = None
+            time.sleep(delay)
+            return None
+
+        now = time.perf_counter()
+        first_frame = self._last_frame_time is None or self._next_frame_time is None
+
+        if first_frame:
+            self._next_frame_time = now + delay
+        else:
+            self._next_frame_time += delay
+
+            # Retain the absolute schedule for ordinary jitter, but discard
+            # accumulated timing debt after a pause or a very slow frame.
+            if now - self._next_frame_time > delay:
+                self._next_frame_time = now + delay
+
+        remaining = self._next_frame_time - now
+        if remaining > 0:
+            time.sleep(remaining)
+
+        completed_at = time.perf_counter()
+        frame_time = delay if first_frame else completed_at - self._last_frame_time
+        self._last_frame_time = completed_at
+        return frame_time
+
+    @property
+    def _active_backend(self):
+        """Guard platform calls made outside the frame loop, including in dialogs."""
+        self._check_open()
+        return self._backend
+
+    def _call_backend(self, method_name, *args):
+        """Invoke a backend method and exit cleanly if closure occurs mid-call."""
+        try:
+            return getattr(self._active_backend, method_name)(*args)
+        except BackendTerminated:
+            self.exit()
+
+    def _check_open(self):
+        if self._backend.closed:
+            self.exit()
 
     def update(self) -> None:
         """
-        Updates the screen.
+        Process and present one complete frame.
+
+        The frame order is: poll pending input, run each input callback
+        synchronously, advance the active Scene once, and present the render
+        batch produced by that work. Input callbacks and the Scene step are
+        therefore visible in the same frame. Scene transitions requested by
+        either stage are applied at a safe frame boundary before presentation.
+        This method is not reentrant; calling ``update()`` from a callback (or
+        another update) raises ``PydrawError``.
 
         :return: None
         """
+        if self._updating:
+            raise PydrawError('Screen#update(): update is not reentrant.')
+
+        self._updating = True
         try:
-            # self._screen.update()
-            self._canvas.update()
-        except (turtle.Terminator, tk.TclError, AttributeError):
-            # If we experience the termination exception, we will print the termination of the program
-            # and exit the python program.
-            print('Terminated.')
-            exit(0)
+            for event in self._active_backend.poll_events():
+                self._check_open()
+                self._dispatch_input_event(event)
+            self._check_open()
+            if self._apply_pending_scene():
+                self._check_open()
+            self._update_scene()
+            self._check_open()
+            if self._apply_pending_scene():
+                self._check_open()
+            frame = self._render_queue.take()
+            try:
+                self._active_backend.present(frame)
+            except PydrawError:
+                self._render_queue.retry(frame)
+                raise
+            self._check_open()
+        except BackendTerminated:
+            self.exit()
+        finally:
+            self._updating = False
 
     def stop(self) -> None:
         """
@@ -719,112 +738,137 @@ class Screen:
         :return: None
         """
 
-        self.update()
-        self._turtle.done()
+        self.loop()
 
-    def loop(self) -> None:
+    def loop(self, fps: float = 60) -> None:
         """
-        Holds the program open and calls screen.update() for you. Must be used at the end of any pyDraw program
-        unless there is a while loop with screen.update() in it instead.
+        Hold the program open while the backend calls ``update()`` per frame.
 
+        The backend owns the platform loop, but each frame follows the same
+        poll, synchronous callback, Scene-step, and present order as an
+        explicit ``update()`` call. ``loop()`` is not reentrant and cannot be
+        called while another loop is running. The backend targets ``fps`` by
+        waiting only for the portion of the frame budget left after
+        ``update()`` finishes. The actual frame rate may be lower when a frame
+        takes longer than that budget.
+
+        :param fps: positive, finite target frames per second; defaults to 60
         :returns: None
         """
 
-        self.update()
-        self._turtle.done()
+        original_fps = fps
+        if type(fps) is not int and type(fps) is not float:
+            raise InvalidArgumentError(
+                f'Screen#loop(): fps must be a finite, positive number; received {type(fps)} ({fps!r}).'
+            )
+        try:
+            fps = float(fps)
+        except OverflowError:
+            raise InvalidArgumentError(
+                f'Screen#loop(): fps must be a finite, positive number; received {original_fps!r}.'
+            )
+        if fps <= 0 or not math.isfinite(fps):
+            raise InvalidArgumentError(
+                f'Screen#loop(): fps must be a finite, positive number; received {original_fps!r}.'
+            )
+        frame_duration = 1 / fps
+        if not math.isfinite(frame_duration):
+            raise InvalidArgumentError(
+                f'Screen#loop(): fps must be a finite, positive number; received {original_fps!r}.'
+            )
+
+        if self._looping:
+            raise PydrawError('Screen#loop(): loop is not reentrant.')
+
+        self._looping = True
+        try:
+            self._active_backend.run(self.update, frame_duration)
+            self._check_open()
+        except BackendTerminated:
+            self.exit()
+        finally:
+            self._looping = False
+            self._pending_scene = None
+            self._deactivate_scene()
 
     def exit(self) -> None:
         """
-        Called at the end of pydraw programs as an event for succesful program execution and termination.
-        For something similar to turtle.done() see Screen.stop()
-
-        :return: None
+        Stop the active Scene, close the window and raise ``SystemExit(0)``.
+        Closing the Tk window during ``update()`` or ``loop()`` has the same effect.
         """
 
-        self._screen.clear()
-        self._root.destroy()
-        exit(0)
-
-    def _colorstr(self, color: Color) -> str:
-        """
-        Takes a pydraw Color and returns a tkinter-friendly string, while also preventing errors
-        from occurring after tkinter has shut down.
-
-        :param color: the Color to convert
-        :return: the converted color (tkinter-str)
-        """
-
+        # Prevent queued Tk events from reaching callbacks while the canvas and
+        # its objects are being destroyed.
+        self._pending_scene = None
+        self.registry.clear()
+        self._pointer_cache.clear()
         try:
-            # noinspection PyProtectedMember
-            # noinspection PyUnresolvedReferences
-            colorstr = self._screen._colorstr(color.__value__())
-            return colorstr
-        except (turtle.TurtleGraphicsError, tk.TclError):
-            pass
-
-    # ------------------------------------------------------- #
+            self._deactivate_scene()
+        finally:
+            self._backend.close()
+        raise SystemExit(0) from None
 
     def listen(self) -> None:
         """
-        Reads the file for input functions and registers them as callbacks!
-        The input-type is determined by the name of the function.
+        Inspect the caller's module for input functions and register them as
+        callbacks. The input type is determined by each function's name.
+        When there is no module, look in the caller's globals.
+
+        For mousedown, mouseup and mousedrag, accept both location and
+        button, just location, or no arguments. A handler with ``*args``
+        receives both values in that order.
 
         Allowed Names:
           - mousedown
           - mouseup
           - mousedrag
+          - mousemove
           - keydown
           - keyup
-          - keypress (deprecated)
+          - keypress (deprecated legacy/custom-backend event; Tk does not emit it)
 
         :return: None
         """
 
-        frm = inspect.stack()[1]
-        mod = inspect.getmodule(frm[0])
-        for (name, function) in inspect.getmembers(mod, inspect.isfunction):
-            if name.lower() not in INPUT_TYPES:
-                continue
-
-            self.registry[name.lower()] = function
-            # print('Registered input-function:', name)
+        caller = inspect.currentframe().f_back
+        module = inspect.getmodule(caller)
+        if module is not None:
+            functions = inspect.getmembers(module, inspect.isfunction)
+        else:
+            namespace = caller.f_globals
+            # exec() can put top-level definitions in a separate locals dict.
+            if caller.f_code.co_name == '<module>' and caller.f_locals is not namespace:
+                namespace = {**namespace, **caller.f_locals}
+            functions = ((name, value) for name, value in namespace.items()
+                         if isinstance(name, str) and inspect.isfunction(value))
+        for name, function in functions:
+            if name.lower() in INPUT_TYPES:
+                self.registry[name.lower()] = function
 
         self._listen()
 
     def _listen(self):
-        self._screen.listen()
-
-        # Keyboard
-        # for key in KEYS:
-        #     self._screen.onkeypress(self._create_lambda('keydown', key), key)
-        #     self._screen.onkeyrelease(self._create_lambda('keyup', key), key)
-        #
-        #     # custom implemented keypress
-        #     self._onkeytype(self._create_lambda('keypress', key), key)
-        self._screen.cv.bind('<Key>', (lambda e: self._keyhandler(e)))
-        self._screen.cv.bind('<KeyRelease>', (lambda e: self._keyuphandler(e)))
-
-        # Mouse
-        for btn in BUTTONS:
-            self._screen.onclick(self._create_lambda('mousedown', btn), btn)  # mousedown
-            self._onrelease(self._create_lambda('mouseup', btn), btn)
-            self._ondrag(self._create_lambda('mousedrag', btn), btn)
-
-            # custom implemented mouseclick
-            self._onmouseclick(self._create_lambda('mouseclick', btn), btn)
-
-        self._screen.cv.bind("<Motion>", (self._create_lambda('mousemove', None)))
+        self._call_backend('set_handlers', tuple(self.registry))
+        self._call_backend('listen')
 
     class Key:
+        """A key passed to a keyboard callback.
+
+        Key names are normalized to lowercase. String comparisons ignore case,
+        so ``key == 'Left'`` and ``key == 'left'`` work equally well. Lists can
+        hold Key objects directly. For a set or dictionary key, use ``str(key)``
+        to get the lowercase name. Key objects are intentionally unhashable.
+        """
+
         def __init__(self, key: str):
-            self._key = key
+            if type(key) is not str:
+                raise InvalidArgumentError(
+                    f'Screen.Key(): expected a string, received {key!r}.'
+                )
+            self._key = key.lower()
 
         def key(self) -> str:
-            """
-            Returns the string for the key.
-
-            :return: the key in ascii
-            """
+            """Return the lowercase key name, equivalent to ``str(key)``."""
             return self._key
 
         def __repr__(self):
@@ -840,72 +884,34 @@ class Screen:
             return other + str(self)
 
         def __eq__(self, obj) -> bool:
-            """
-            Overrides the equals operator so that we can compare with strings! Fantastic!
-
-            :param obj: the object to compare to
-            :return: if the key is equal to the object.
-            """
+            """Compare key names case-insensitively with other Keys and strings."""
             if type(obj) is self.__class__:
                 return obj.key() == self.key()
             elif type(obj) is str:
-                return obj.lower() == self.key().lower()
+                return obj.lower() == self.key()
             else:
                 return False
 
-    def _create_lambda(self, method: str, key):
-        """
-        A super-cool method to create lambdas for key-event registration.
+    def _dispatch_input_event(self, event) -> None:
+        if not isinstance(event, InputEvent):
+            raise TypeError('backend returned an invalid input event')
 
-        :param key: the key to create the lambda for
-        :return: A lambda (😻) [ignore the cat]
-        """
-
-        if method == 'keydown':
-            return lambda: (self._keydown(key))
-        elif method == 'keyup':
-            return lambda: (self._keyup(key))
-        elif method == 'mousedown':
-            return lambda x, y: (self._mousedown(key, self.create_location(x, y)))
-        elif method == 'mouseup':
-            return lambda x, y: (self._mouseup(key, self.create_location(x, y)))
-        elif method == 'mousedrag':
-            return lambda x, y: (self._mousedrag(key, self.create_location(x, y)))
-        elif method == 'mousemove':
-            # return lambda event: (self._mousemove(Location(event.x, event.y)))
-
-            # Mirror the click-family transform (see _onrelease/_ondrag and
-            # turtle's onclick): convert raw widget pixels -> turtle world
-            # coords (canvasx/canvasy remove scroll offset, /xscale,/yscale
-            # remove scaling), then create_location recenters + flips into
-            # pydraw space. Without this, mousemove -> screen.mouse() lived in
-            # raw-pixel space while mousedown lived in pydraw space, so the two
-            # only agreed when xscale==yscale==1 and the canvas was unscrolled.
-            return lambda event: (self._mousemove(self.create_location(
-                self._screen.cv.canvasx(event.x) / self._screen.xscale,
-                -self._screen.cv.canvasy(event.y) / self._screen.yscale)))
+        if event.kind == 'keydown':
+            self._keydown(event.key)
+        elif event.kind == 'keyup':
+            self._keyup(event.key)
+        elif event.kind == 'keypress':
+            self._keypress(event.key)
+        elif event.kind == 'mousedown':
+            self._mousedown(event.button, Location(*event.position))
+        elif event.kind == 'mouseup':
+            self._mouseup(event.button, Location(*event.position))
+        elif event.kind == 'mousedrag':
+            self._mousedrag(event.button, Location(*event.position))
+        elif event.kind == 'mousemove':
+            self._mousemove(Location(*event.position))
         else:
-            return None
-
-    def _keyhandler(self, event) -> None:
-        if 'keydown' not in self.registry:
-            return
-
-        key = str(event.char)
-        if "\\" in str(event.char.encode('ascii')) or key.strip() == "":
-            key = event.keysym
-
-        self.registry['keydown'](self.Key(key.lower()))
-
-    def _keyuphandler(self, event) -> None:
-        if 'keyup' not in self.registry:
-            return
-
-        key = str(event.char)
-        if "\\" in str(event.char.encode('ascii')) or key.strip() == "":
-            key = event.keysym
-
-        self.registry['keyup'](self.Key(key.lower()))
+            raise ValueError('backend returned an unknown input event')
 
     def _keydown(self, key) -> None:
         if 'keydown' not in self.registry:
@@ -925,65 +931,66 @@ class Screen:
 
         self.registry['keypress'](self.Key(key.lower()))
 
-    def _mousedown(self, button, location) -> None:
-        if 'mousedown' not in self.registry:
+    @staticmethod
+    def _resolve_pointer_mode(kind, handler) -> str:
+        signature = inspect.signature(handler)
+        positional = [p.name for p in signature.parameters.values()
+                      if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+        legacy = positional[:2] == ['button', 'location']
+        sentinel = object()
+
+        # Bind before invoking the handler so a TypeError in student code
+        # propagates unchanged and the handler is never called twice.
+        for mode, args, kwargs in (
+            ('legacy' if legacy else 'pair', (sentinel, sentinel), {}),
+            ('kw_button', (sentinel,), {'button': sentinel}),
+            ('location', (sentinel,), {}),
+            ('none', (), {}),
+        ):
+            try:
+                signature.bind(*args, **kwargs)
+            except TypeError:
+                continue
+            return mode
+
+        raise InvalidArgumentError(
+            f'{kind}(): expected {kind}(location, button), {kind}(location), or {kind}().'
+        )
+
+    def _dispatch_pointer(self, kind, button, location) -> None:
+        self._mouse = location
+        handler = self.registry.get(kind)
+        if handler is None:
             return
 
-        signature = inspect.signature(self.registry['mousedown'])
-        keys = list(signature.parameters.keys())
+        cached = self._pointer_cache.get(kind)
+        if cached is not None and cached[0] is handler:
+            mode = cached[1]
+        else:
+            mode = self._resolve_pointer_mode(kind, handler)
+            self._pointer_cache[kind] = (handler, mode)
 
-        if keys[0] == "button" and keys[1] == "location":
-            self.registry['mousedown'](button, location)
-            print("[WARNING] in `mousedown` | Argument Pattern: (button, location) has been deprecated, "
+        if mode == 'pair':
+            handler(location, button)
+        elif mode == 'location':
+            handler(location)
+        elif mode == 'none':
+            handler()
+        elif mode == 'kw_button':
+            handler(location, button=button)
+        else:
+            handler(button, location)
+            print(f"[WARNING] in `{kind}` | Argument Pattern: (button, location) has been deprecated, "
                   "please use (location, button) instead.")
-            return
-        elif len(keys) == 1:
-            self.registry['mousedown'](location)
-            return
 
-        self.registry['mousedown'](location, button)
+    def _mousedown(self, button, location) -> None:
+        self._dispatch_pointer('mousedown', button, location)
 
     def _mouseup(self, button, location) -> None:
-        if 'mouseup' not in self.registry:
-            return
-
-        signature = inspect.signature(self.registry['mouseup'])
-        keys = list(signature.parameters.keys())
-
-        if keys[0] == "button" and keys[1] == "location":
-            self.registry['mouseup'](button, location)
-            print("[WARNING] in `mouseup` | Argument Pattern: (button, location) has been deprecated, "
-                  "please use (location, button) instead.")
-            return
-        elif len(keys) == 1:
-            self.registry['mouseup'](location)
-            return
-
-        self.registry['mouseup'](location, button)
-
-    def _mouseclick(self, button, location) -> None:
-        if 'mouseclick' not in self.registry:
-            return
-
-        self.registry['mouseclick'](button, location)
+        self._dispatch_pointer('mouseup', button, location)
 
     def _mousedrag(self, button, location) -> None:
-        if 'mousedrag' not in self.registry:
-            return
-
-        signature = inspect.signature(self.registry['mousedrag'])
-        keys = list(signature.parameters.keys())
-
-        if keys[0] == "button" and keys[1] == "location":
-            self.registry['mousedrag'](button, location)
-            print("[WARNING] in `mousedrag` | Argument Pattern: (button, location) has been deprecated, "
-                  "please use (location, button) instead.")
-            return
-        elif len(keys) == 1:
-            self.registry['mousedrag'](location)
-            return
-
-        self.registry['mousedrag'](location, button)
+        self._dispatch_pointer('mousedrag', button, location)
 
     def _mousemove(self, location) -> None:
         # We will update our internal storage of the mouse-location no matter what
@@ -993,65 +1000,3 @@ class Screen:
             return
 
         self.registry['mousemove'](location)
-
-    # --- Helper Methods --- #
-    def create_location(self, x, y, canvas: bool = False) -> Location:
-        """
-        Is passed turtle-based coordinates and converts them into normal coordinates
-
-        :param x: the x component
-        :param y: the y component
-        :param canvas: whether or not the supplied coordinates are from the canvas or input
-        :return: a location comprised of the passed x and y components
-        """
-
-        # Switch these around if the coords are from, for example, canvas.bbox
-        if canvas:
-            y = -y
-
-        return Location(x + (self.width() / 2), -y + (self.height() / 2))
-
-    def canvas_location(self, x, y) -> Location:
-        return Location(x - self.width() / 2, y - self.height() / 2)
-
-    # -- Internals -- #
-    def _onrelease(self, fun, btn, add=None):
-        """
-        An internal method hooking into the TKinter canvas.
-
-        :param fun: the function to call upon mouse release
-        :param btn: the mouse button to bind to
-        :param add: i have no clue what this does
-        :return: None
-        """
-
-        def eventfun(event):
-            x, y = (self._screen.cv.canvasx(event.x) / self._screen.xscale,
-                    -self._screen.cv.canvasy(event.y) / self._screen.yscale)
-            fun(x, y)
-
-        self._screen.cv.bind("<Button%s-ButtonRelease>" % btn, eventfun, add)
-
-    def _ondrag(self, fun, btn, add=None):
-        """
-        An internal method hooking into the TKinter canvas.
-
-        :param fun: the function to call upon drag
-        :param btn: the mouse button to bind to
-        :param add: i have no clue
-        :return: None
-        """
-
-        # noinspection PyBroadException
-        def eventfun(event):
-            x, y = (self._screen.cv.canvasx(event.x) / self._screen.xscale,
-                    -self._screen.cv.canvasy(event.y) / self._screen.yscale)
-            fun(x, y)
-
-        self._screen.cv.bind("<Button%s-Motion>" % btn, eventfun, add)
-
-    def _onmouseclick(self, fun, btn, add=None):
-        pass
-
-    def _onkeytype(self, fun, btn, add=None):
-        pass

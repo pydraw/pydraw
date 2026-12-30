@@ -10,20 +10,23 @@
 # add these directories to sys.path here. If the directory is relative to the
 # documentation root, use os.path.abspath to make it absolute, like shown here.
 
-import os
+from pathlib import Path
+import re
 import sys
-sys.path.insert(0, os.path.abspath('../../pydraw'))
-sys.path.insert(0, os.path.abspath('../../'))
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
 
 
 # -- Project information -----------------------------------------------------
 
 project = 'pydraw'
-copyright = '2024, Noah Coetsee'
+copyright = '2021–2026, Noah Coetsee'
 author = 'Noah Coetsee'
 
-# The full version, including alpha/beta/rc tags
-release = '2.1.1'
+# Build from the checkout even if an older version is installed locally.
+setup_source = (ROOT / 'setup.py').read_text(encoding='utf-8')
+version = release = re.search(r'''(?m)^\s*version\s*=\s*["']([^"']+)["']''', setup_source)[1]
 
 
 # -- General configuration ---------------------------------------------------
@@ -53,7 +56,26 @@ exclude_patterns = []
 #
 html_theme = 'sphinx_rtd_theme'
 
+html_title = 'pyDraw API Reference'
+html_theme_options = {
+    'collapse_navigation': False,
+    'navigation_depth': 3,
+    'prev_next_buttons_location': 'bottom',
+    'sticky_navigation': True,
+    'style_external_links': True,
+}
+
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
 html_static_path = ['_static']
+html_css_files = ['custom.css']
+
+# Links used by the platform header in ``_templates/layout.html``. Keeping
+# these here makes the docs usable at /api/ without coupling them to Next.js.
+html_context = {
+    'platform_home_url': '/',
+    'platform_learn_url': '/learn',
+    'platform_play_url': '/play',
+    'project_github_url': 'https://github.com/pydraw/pydraw',
+}

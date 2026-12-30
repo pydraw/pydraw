@@ -1,10 +1,10 @@
-class InvalidArgumentError(ValueError):
-    pass
+class PydrawError(Exception):
+    """Base exception for errors raised by the public pyDraw API."""
 
 
-class UnsupportedError(NameError):
-    pass
+class InvalidArgumentError(PydrawError, ValueError):
+    """An argument has an invalid type, value or format."""
 
 
-class PydrawError(NameError):
-    pass
+class UnsupportedError(PydrawError):
+    """The object or backend does not support the requested operation."""

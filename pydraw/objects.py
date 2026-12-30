@@ -4,10 +4,8 @@ Objects in the PyDraw library
 (Author: Noah Coetsee)
 """
 
-# import turtle
-import tkinter as tk
 import math
-from typing import Union, List
+from typing import TYPE_CHECKING, NoReturn, Optional, Tuple, Union, List, overload as _overload
 # import asyncio
 
 # from pydraw.errors import *  # util gives us our errors for us :)
@@ -16,22 +14,31 @@ from pydraw.util import *
 from pydraw import Screen
 from pydraw import Location
 from pydraw import Color
+from pydraw.render import EllipseNode, ImageNode, PolygonNode, PolylineNode, TextNode
 
 from pydraw.overload import overload
 
-PIXEL_RATIO = 20
+if TYPE_CHECKING:
+    from .compound import CompoundObject
+
+_NORMALIZED_SHAPE_SIZE = 20
 NoneType = type(None)
 
 
 class Pen:
-    # Pen for drawing a line as an object moves around on the screen
-    def __init__(self, screen: Screen, x: float, y: float, color: Color = Color('black'), width: int = 2, top: bool = False):
-        self._screen = screen
-        self._object = None  # Set internally for Object's Pens.
-        self._coordinates = []  # contains all coordinates of the lines
-        self._location = Location(x, y)  # used for when _drawing = False
+    """Draw a trail by moving the pen between points.
 
-        # self._coordinates.append(Location(x, y))
+    A standalone pen starts paused. Move it to the desired starting point,
+    then call :meth:`start` to draw. A pen returned by :meth:`Object.pen`
+    starts drawing automatically.
+    """
+
+    def __init__(self, screen: Screen, x: float, y: float, color: Color = Color('black'), width: int = 2, top: bool = False):
+        verify(screen, Screen, width, int, top, bool)
+        Color._require_solid(color, 'Pen()')
+        self._screen = screen
+        self._coordinates = []
+        self._location = Location(x, y)  # used for when _drawing = False
 
         self._color = color
         self._width = width
@@ -39,141 +46,103 @@ class Pen:
 
         self._drawing = False
 
-        self._history = []  # stores old line _refs for clearing
         self._ref = None  # currentLine
-        self._setup()
+        self._strokes = {}
+        self._stroke_visibility = {}
 
     def location(self) -> Location:
+        """Return the pen's current position."""
+        if self._drawing and len(self._coordinates) > 0:
+            return self._coordinates[-1]
+
         return self._location
 
+    @_overload
+    def move(self, dx: float, dy: float) -> Location: ...
+
+    @_overload
+    def move(self, location: Location) -> Location: ...
+
+    @_overload
+    def move(self, dxy: Tuple[float, float]) -> Location: ...
+
+    @_overload
+    def move(self, *, dx: float = ..., dy: float = ...) -> Location: ...
+
     def move(self, *args, **kwargs):
-        """
-        Adds a new coordinate to the pen line with a passed difference from the previous coordinate.
-        Requires coordinates to be len > 0.
+        """Move by an offset and return the new position. A paused pen leaves no mark."""
+        return self._move_to(self.location().clone().move(*args, **kwargs))
 
-        Can take two numbers (dx, dy), a tuple, or a Location
+    @_overload
+    def moveto(self, x: float, y: float) -> Location: ...
 
-        :param dx: the dx to move by
-        :param dy: the dy to move by
-        :return: the location (after change)
-        """
+    @_overload
+    def moveto(self, location: Location) -> Location: ...
 
-        diff = (0, 0)
+    @_overload
+    def moveto(self, xy: Tuple[float, float]) -> Location: ...
 
-        # Basically we don't have an empty tuple at the start.
-        if len(args) > 0 and (type(args[0]) is float or type(args[0]) is int or type(args[0]) is Location or
-                              type(args[0]) is tuple and not len(args[0]) == 0):
-            if len(args) == 1 and type(args[0]) is tuple or type(args[0]) is Location:
-                diff = (args[0][0], args[0][1])
-            elif len(args) == 2 and [type(arg) is float or type(arg) is int for arg in args]:
-                diff = (args[0], args[1])
-            else:
-                raise InvalidArgumentError('move() takes a tuple/Location '
-                                           'or two numbers (dx, dy)!')
-        elif len(kwargs) == 0:
-            raise InvalidArgumentError('move() takes a tuple/Location '
-                                       'or two numbers (dx, dy)!')
-
-        for (name, value) in kwargs.items():
-            if len(kwargs) == 0 or type(value) is not int and type(value) is not float:
-                raise InvalidArgumentError('move() takes a tuple/Location '
-                                           'or two numbers (dx, dy)!')
-
-            if name.lower() == 'dx':
-                diff = (value, diff[1])
-            if name.lower() == 'dy':
-                diff = (diff[0], value)
-
-        if not len(self._coordinates) > 0:
-            raise PydrawError('No starting coordinate to move Pen from.')
-
-        if self._drawing:
-            location = Location(self._coordinates[-1].x() + diff[0], self._coordinates[-1].y() + diff[1]) if len(self._coordinates) > 0 else self._location.move(diff[0], diff[1])
-            self._coordinates.append(location)
-        else:
-            self._location = Location(self._coordinates[-1].x() + diff[0], self._coordinates[-1].y() + diff[1]) if len(self._coordinates) > 0 else self._location.move(diff[0], diff[1])
-
-        self._update()
+    @_overload
+    def moveto(self, *, x: float = ..., y: float = ...) -> Location: ...
 
     def moveto(self, *args, **kwargs):
-        """
-        Adds a new coordinate to the pen line.
+        """Move to a point and return the new position. A paused pen leaves no mark."""
+        return self._move_to(self.location().clone().moveto(*args, **kwargs))
 
-        Can take two coordinates (x, y), a tuple, or a Location
-
-        :param x: the x to move to
-        :param y: the y to move to
-        :return: the location (after change)
-        """
-
-        location = None
-
-        # Basically we don't have an empty tuple at the start.
-        if len(args) > 0 and (type(args[0]) is float or type(args[0]) is int or type(args[0]) is Location or
-                              type(args[0]) is tuple and not len(args[0]) == 0):
-            if len(args) == 1 and type(args[0]) is tuple or type(args[0]) is Location:
-                location = (args[0][0], args[0][1])
-            elif len(args) == 2 and [type(arg) is float or type(arg) is int for arg in args]:
-                location = (args[0], args[1])
-            else:
-                raise InvalidArgumentError('move() takes a tuple/Location '
-                                           'or two numbers (dx, dy)!')
-        elif len(kwargs) == 0:
-            raise InvalidArgumentError('moveto() takes a tuple/location '
-                                       'or two numbers (dx, dy)!')
-
-        for (name, value) in kwargs.items():
-            if len(kwargs) == 0 or type(value) is not int and type(value) is not float:
-                raise InvalidArgumentError('moveto() takes a tuple/location '
-                                           'or two numbers (dx, dy)!')
-
-            if name.lower() == 'x':
-                location = (value, location[1])
-            if name.lower() == 'y':
-                location = (location[0], value)
-
-        if not len(self._coordinates) > 0:
-            raise PydrawError('No starting coordinate to move Pen from.')
-
+    def _move_to(self, location):
         if self._drawing:
-            location = Location(location[0], location[1])
             self._coordinates.append(location)
+            self._update()
         else:
-            self._location = Location(location[0], location[1])
+            self._location = location
+        return location
 
-        self._update()
-
-    def coordinates(self, *coords) -> List[Location]:
+    def coordinates(self, *coords: Union[Location, Tuple[float, float]]) -> List[Location]:
+        """Get the current stroke's points or replace them with the supplied points."""
 
         if len(coords) > 0:
-            self._coordinates = []
+            if self._ref is None:
+                raise PydrawError('Pen#coordinates(): Pen has not been started.')
 
+            parsed = []
             for pos in coords:
                 if type(pos) is tuple or type(pos) is Location:
-                    self._coordinates.append(Location(pos[0], pos[1]))
+                    parsed.append(Location(pos))
                 else:
-                    raise InvalidArgumentError('coordinates() takes tuples/Locations only!')
+                    raise InvalidArgumentError(
+                        'Pen#coordinates(): expected only tuples or Locations.'
+                    )
 
+            self._coordinates = parsed
             self._update()
 
         return self._coordinates
 
     def start(self):
+        """Begin a new stroke at the current position if drawing is paused."""
+        if self._drawing:
+            return
+
         self._drawing = True
         self._coordinates = [Location(self._location)]
 
         self._setup()
 
     def stop(self):
+        """Pause drawing and leave completed strokes on the screen."""
+        if not self._drawing:
+            return
+
         if len(self._coordinates) > 0:
             self._location = self._coordinates[-1]
             # don't clear coordinates in case they get altered after we are done drawing
 
-        self._history.append(self._ref)
         self._drawing = False
 
     def drawing(self, drawing: bool = None) -> bool:
+        """Get or set whether moving the pen draws a stroke."""
         if drawing is not None:
+            verify(drawing, bool)
             if drawing and not self._drawing:
                 self.start()
             elif not drawing and self._drawing:
@@ -182,6 +151,7 @@ class Pen:
         return self._drawing
 
     def toggle(self) -> bool:
+        """Switch drawing on or off and return the new state."""
         if self._drawing:
             self.stop()
         else:
@@ -191,84 +161,97 @@ class Pen:
 
     # noinspection PyProtectedMember
     def clear(self):
-        """
-        Clear the line from the screen and all history (coordinates).
-        """
+        """Erase all strokes while preserving the current position and drawing state."""
+        self._location = self.location().clone()
+        for render_id in tuple(self._strokes):
+            if self._drawing and render_id == self._ref:
+                continue
+            self._remove_stroke(render_id)
 
-        if len(self._coordinates) > 0:
-            self._location = self._coordinates[-1]
-        self._coordinates = []
-
-        # self._screen._canvas.itemconfigure(self._ref, style=tk.HIDDEN)
-        if self._ref is not None: self._screen._canvas.coords(self._ref, 0, 0, 0, 0)
-        for line in self._history:
-            self._screen._canvas.coords(line, 0, 0, 0, 0)
-
-        self._history.clear()
+        if self._drawing:
+            self._coordinates = [self._location.clone()]
+            self._strokes[self._ref] = self._coordinates
+            self._stroke_visibility[self._ref] = False
+            self._screen._invalidate_render(self._ref)
+        else:
+            self._coordinates = []
+            self._ref = None
+            self._screen._pens.discard(self)
 
     def color(self, color: Color = None) -> Color:
+        """Get or set the color of the pen's strokes."""
         if color is not None:
-            verify(color, Color)
+            Color._require_solid(color, 'Pen.color()')
+
+            if self._color == color:
+                return self._color
+
             self._color = color
-            self._update()
+            if self._ref is not None:
+                self._update_all()
 
         return self._color
 
     def width(self, width: int = None) -> int:
+        """Get or set the stroke width in pixels."""
         if width is not None:
             verify(width, int)
             self._width = width
-            self._update()
+            if self._ref is not None:
+                self._update_all()
 
         return self._width
 
     def top(self, top: bool = None) -> bool:
+        """Get or set whether to draw the pen's strokes above other objects."""
         if top is not None:
             verify(top, bool)
             self._top = top
-            self._update()
+            if self._ref is not None:
+                self._update_all()
 
         return self._top
 
     def _setup(self):
-        # noinspection PyProtectedMember
-        self._ref = self._screen._canvas.create_line(0, 0, 0, 0, fill="", width=2, capstyle=tk.ROUND)
+        self._screen._pens.add(self)
+        render_id = self._screen._allocate_render_id()
+        self._ref = render_id
+        self._strokes[render_id] = self._coordinates
+        self._stroke_visibility[render_id] = True
+        self._screen._register_render_source(
+            lambda render_id=render_id: self._render_stroke(render_id),
+            render_id,
+        )
+
+    def _render_stroke(self, render_id):
+        return PolylineNode(
+            render_id,
+            tuple((point.x(), point.y()) for point in self._strokes[render_id]),
+            self._color.rgb(),
+            self._width,
+            None,
+            self._stroke_visibility[render_id],
+            'round',
+            self._top,
+        )
+
+    def _remove_stroke(self, render_id):
+        self._screen._remove_render(render_id)
+        self._strokes.pop(render_id, None)
+        self._stroke_visibility.pop(render_id, None)
 
     # noinspection PyProtectedMember
     def _update(self):
         if self._ref is None:
-            raise PydrawError('Pen has not been started yet!')
+            raise PydrawError('Pen#update(): Pen has not been started.')
 
-        if self._coordinates is not None:
-            cl = []
-            for loc in self._coordinates:
-                x = loc[0]
-                y = loc[1]
+        self._strokes[self._ref] = self._coordinates
+        self._stroke_visibility[self._ref] = True
+        self._screen._invalidate_render(self._ref)
 
-                cl.append(x - (self._screen.width() / 2))
-                cl.append(y - (self._screen.height() / 2))
-
-            self._screen._canvas.coords(self._ref, *cl)
-
-        if self._color is not None:
-            self._screen._canvas.itemconfigure(self._ref,
-                                               fill=self._screen._colorstr(self._color if self._color is not None else Color.NONE))
-            if len(self._history) > 0:
-                for line in self._history:
-                    self._screen._canvas.itemconfigure(line,
-                                                       fill=self._screen._colorstr(self._color if self._color is not None else Color.NONE))
-        if self._width is not None:
-            self._screen._canvas.itemconfigure(self._ref, width=self._width)
-
-            if len(self._history) > 0:
-                for line in self._history:
-                    self._screen._canvas.itemconfigure(line, width=self._width)
-        if self._top:
-            self._screen._canvas.tag_raise(self._ref)
-
-            if len(self._history) > 0:
-                for line in self._history:
-                    self._screen._canvas.tag_raise(line)
+    def _update_all(self):
+        for render_id in self._strokes:
+            self._screen._invalidate_render(render_id)
 
 
 class Object:
@@ -277,8 +260,16 @@ class Object:
     done with the root in the top left corner, and not at the center.
     """
 
+    _PEN_SUPPORTED = True
+    _parents = None  # Allocated only when this object joins a compound.
+
+    def _invalidate_compounds(self):
+        if self._parents:
+            for parent in self._parents:
+                parent._invalidate_bounds()
+
     def __init__(self, screen: Screen, x: float = 0, y: float = 0, location: Location = None):
-        verify(screen, Screen, x, (float, int), y, (float, int), location, Location)
+        verify(screen, Screen, x, (float, int), y, (float, int), location, (Location, None))
 
         self._screen = screen
         self._location = location if location is not None else Location(x, y)
@@ -286,10 +277,12 @@ class Object:
         # noinspection PyProtectedMember
         self._screen._add(self)
 
-        self._pen = Pen(screen, self._location.x(), self._location.y())
-        self._pen._object = self
+        # Most objects never draw trails, so avoid creating an unused Pen and
+        # canvas line until pen() is actually called.
+        self._pen = None
 
     def x(self, x: float = None) -> float:
+        """Get or set the horizontal position in pixels."""
         if x is not None:
             verify(x, (float, int))
             self.moveto(x, self.y())
@@ -297,6 +290,7 @@ class Object:
         return self._location.x()
 
     def y(self, y: float = None) -> float:
+        """Get or set the vertical position in pixels."""
         if y is not None:
             verify(y, (float, int))
             self.moveto(self.x(), y)
@@ -304,7 +298,20 @@ class Object:
         return self._location.y()
 
     def location(self) -> Location:
+        """Return the object's position. Use :meth:`moveto` to reposition it."""
         return self._location
+
+    @_overload
+    def move(self, dx: float, dy: float) -> None: ...
+
+    @_overload
+    def move(self, location: Location) -> None: ...
+
+    @_overload
+    def move(self, dxy: Tuple[float, float]) -> None: ...
+
+    @_overload
+    def move(self, *, dx: float = ..., dy: float = ...) -> None: ...
 
     def move(self, *args, **kwargs) -> None:
         """
@@ -315,6 +322,19 @@ class Object:
 
         self._location.move(*args, **kwargs)
         self.update()
+        self._sync_pen()
+
+    @_overload
+    def moveto(self, x: float, y: float) -> None: ...
+
+    @_overload
+    def moveto(self, location: Location) -> None: ...
+
+    @_overload
+    def moveto(self, xy: Tuple[float, float]) -> None: ...
+
+    @_overload
+    def moveto(self, *, x: float = ..., y: float = ...) -> None: ...
 
     def moveto(self, *args, **kwargs) -> None:
         """
@@ -325,13 +345,7 @@ class Object:
 
         self._location.moveto(*args, **kwargs)
         self.update()
-
-    def _get_real_location(self):
-        # todo: move this to renderable
-        real_x = self.x() + self.width() / 2 - (self._screen.width() / 2)
-        real_y = -self.y() + self._screen.height() / 2 - self.height() / 2
-
-        return real_x, real_y
+        self._sync_pen()
 
     def front(self) -> None:
         """
@@ -356,23 +370,73 @@ class Object:
         self._screen._back(self)
 
     def remove(self) -> None:
+        """Remove the object from its screen."""
         self._screen.remove(self)
 
     # Pen methods
-    def pen(self, color: Color = Color('black'), width: int = 2, top: bool = False):
-        pass
+    def _check_pen_supported(self, method: str = 'pen()') -> None:
+        if not self._PEN_SUPPORTED:
+            raise UnsupportedError(
+                f'{type(self).__name__}#{method}: Pens are unsupported for this object.'
+            )
 
-    def pen_clear(self):
-        pass
+    def _require_pen(self, method: str) -> Pen:
+        self._check_pen_supported(method)
+        if self._pen is None:
+            raise PydrawError(
+                f'{type(self).__name__}#{method}: this object has not started a Pen.'
+            )
 
-    def pen_stop(self):
-        pass
+        return self._pen
+
+    def _pen_location(self) -> Location:
+        return Location(self.x(), self.y())
+
+    def _sync_pen(self) -> None:
+        pen = getattr(self, '_pen', None)
+        if pen is None or not pen.drawing():
+            return
+
+        location = self._pen_location()
+        if pen.location() != location:
+            pen.moveto(location)
+
+    def pen(self, color: Color = Color('black'), width: int = 2, top: bool = False) -> Pen:
+        """Start or resume a trail and return its pen. Shapes draw from their center."""
+        self._check_pen_supported('pen()')
+        Color._require_solid(color, 'Object.pen()')
+        verify(width, int, top, bool)
+
+        if self._pen is None:
+            location = self._pen_location()
+            self._pen = Pen(
+                self._screen, location.x(), location.y(), color, width, top
+            )
+        else:
+            self._pen.color(color)
+            self._pen.width(width)
+            self._pen.top(top)
+            if not self._pen.drawing():
+                self._pen.moveto(self._pen_location())
+
+        self._pen.drawing(True)
+        return self._pen
+
+    def pen_clear(self) -> None:
+        """Erase all strokes drawn by this object's pen."""
+        self._require_pen('pen_clear()').clear()
+
+    def pen_stop(self) -> bool:
+        """Stop drawing a trail and return the pen's drawing state."""
+        return self._require_pen('pen_stop()').drawing(False)
 
     def pen_width(self, width: int = None) -> int:
-        pass
+        """Get or set the width of this object's pen in pixels."""
+        return self._require_pen('pen_width()').width(width)
 
     def pen_top(self, top: bool = None) -> bool:
-        pass
+        """Get or set whether the trail is drawn above other objects."""
+        return self._require_pen('pen_top()').top(top)
 
     # # noinspection PyProtectedMember
     # def add(self) -> None:
@@ -394,14 +458,16 @@ class Object:
 
     # noinspection PyProtectedMember
     def _check(self) -> None:
-        if self._screen is None or Screen._TERMINATING:
-            return  # We don't want to mess with how stupid tk and turtle are.
+        if self._screen is None:
+            return
 
         if not self._screen.contains(self):
             if self in self._screen._gridlines or self in self._screen._helpers:
                 return
 
-            raise PydrawError('Cannot update or draw object that is not on the Screen!')
+            raise PydrawError(
+                f'{type(self).__name__}#update(): object is not on its Screen.'
+            )
 
     def update(self) -> None:
         """
@@ -410,751 +476,52 @@ class Object:
         pass
 
 
-# class _Renderable(Object):
-#     def __init__(self, screen: Screen, x: float = 0, y: float = 0, width: float = 10, height: float = 10,
-#                  color: Color = Color('black'),
-#                  border: Color = Color.NONE,
-#                  fill: bool = True,
-#                  rotation: float = 0,
-#                  visible: bool = True,
-#                  location: Location = None):
-#         super().__init__(screen, x, y, location)
-#         self._width = width
-#         self._height = height
-#         self._color = color
-#         self._border = border if border is not None else Color('')
-#         self._border_width = 1
-#         self._fill = fill
-#         self._angle = rotation
-#         self._last_angle = rotation
-#         self._visible = visible
-#
-#         self._setup()
-#
-#     def width(self, width: float = None) -> float:
-#         """
-#         Get or set the width of the object.
-#         :param width: the width to set to in pixels, if any
-#         :return: the width of the object
-#         """
-#
-#         if width is not None:
-#             verify(width, (float, int))
-#             self._width = width
-#             self.update()
-#
-#         return self._width
-#
-#     def height(self, height: float = None) -> float:
-#         """
-#         Get or set the height of the object
-#         :param height: the height to set to in pixels, if any
-#         :return: the height of the object
-#         """
-#
-#         if height is not None:
-#             verify(height, (float, int))
-#             self._height = height
-#             self.update()
-#
-#         return self._height
-#
-#     def center(self, *args, **kwargs) -> Location:
-#         """
-#         Returns the location of the center
-#         :param move_to: if defined, Move the center to a new Location (Easily center objects!)
-#         :param x: if defined, move the center x-coordinate to the specified value
-#         :param y: if defined, move the center y-coordinate to the specified value
-#         :return: Location object representing center of Renderable
-#         """
-#
-#         centroid = False
-#         if len(args) == 0:
-#             if len(kwargs) > 0:
-#                 if 'centroid' in kwargs:
-#                     if type(kwargs['centroid']) is bool:
-#                         centroid = kwargs['centroid']
-#                     else:
-#                         raise InvalidArgumentError(
-#                             ".center() requires a boolean for centroid (whether to return a bounds "
-#                             "center or a calculated centroid).")
-#             return self._center(centroid=centroid)
-#
-#         location = Location(self._center())
-#
-#         if len(args) != 0:
-#             if type(args[0]) is Location or type(args[0]) is tuple:
-#                 location.moveto(args[0])
-#             elif type(args[0]) == float or type(args[0]) is int:
-#                 if len(args) != 2:
-#                     raise InvalidArgumentError(".center() requires both x and y passed unless using keywords.")
-#                 elif type(args[1]) is not float and type(args[1]) is not int:
-#                     raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
-#
-#                 location.moveto(args[0], args[1])
-#             else:
-#                 raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
-#
-#         if len(kwargs) != 0:
-#             if 'move_to' in kwargs:
-#                 if type(kwargs['move_to']) is Location or type(kwargs['move_to']) is tuple:
-#                     location.moveto(kwargs['move_to'])
-#                 else:
-#                     raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
-#
-#             if 'x' in kwargs:
-#                 if type(kwargs['x']) is float or type(kwargs['x']) is int:
-#                     location.x(kwargs['x'])
-#                 else:
-#                     raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
-#             if 'y' in kwargs:
-#                 if type(kwargs['y']) is float or type(kwargs['y']) is int:
-#                     location.y(kwargs['y'])
-#                 else:
-#                     raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
-#             if 'centroid' in kwargs:
-#                 if type(kwargs['centroid']) is bool:
-#                     centroid = kwargs['centroid']
-#                 else:
-#                     raise InvalidArgumentError(".center() requires a boolean for centroid (whether to return a bounds "
-#                                                "center or a calculated centroid).")
-#
-#         return self._center(location, centroid)
-#
-#     def _center(self, move_to: Location = None, centroid: bool = False):
-#         if move_to is not None:
-#             verify(move_to, Location)
-#             self.moveto(move_to.x() - self.width() / 2, move_to.y() - self.height() / 2)
-#
-#         if centroid:
-#             return Location(self.x() + self.width() / 2, self.y() + self.height() / 2)
-#
-#         # We going to create a centroid so we can rotate the points around a realistic center
-#         # Sorry for those of you that get weird rotations..
-#         x_list = []
-#         y_list = []
-#
-#         for vertex in self._vertices:
-#             x_list.append(vertex.x())
-#             y_list.append(vertex.y())
-#
-#         # Create a simple centroid (not full centroid)
-#         centroid_x = sum(x_list) / len(y_list)
-#         centroid_y = sum(y_list) / len(x_list)
-#
-#         return Location(centroid_x, centroid_y)
-#
-#     def rotation(self, angle: float = None) -> float:
-#         """
-#         Get or set the rotation of the object.
-#         :param angle: the angle to set the rotation to in degrees, if any
-#         :return: the angle of the object's rotation in degrees
-#         """
-#
-#         if angle is not None:
-#             verify(angle, (float, int))
-#             self._angle = angle
-#             self.update()
-#
-#         return self._angle % 360
-#
-#     def rotate(self, angle_diff: float = 0) -> None:
-#         """
-#         Rotate the angle of the object by a difference, in degrees
-#         :param angle_diff: the angle difference to rotate by
-#         :return: None
-#         """
-#
-#         verify(angle_diff, (float, int))
-#         self.rotation(self._angle + angle_diff)
-#
-#     def angleto(self, obj) -> float:
-#         """
-#         Retrieve the angle between this object and another (based on 0 degrees at 12 o'clock)
-#         :param obj: the Object/Location to get the angle to.
-#         :return: the angle in degrees as a float
-#         """
-#
-#         if isinstance(obj, Object):
-#             obj = obj.location()
-#         elif type(obj) is not Location and type(obj) is not tuple:
-#             raise InvalidArgumentError('Renderable#lookat() must be passed either a renderable or a location!')
-#
-#         location = Location(obj[0], obj[1])
-#         # theta = -math.atan2(location.x() - self.x(), location.y() - self.y()) - math.radians(self.rotation())
-#         theta = math.atan2(location.y() - self.center().y(), location.x() - self.center().x()) \
-#             - math.radians(self.rotation()) + math.pi / 2
-#         theta = math.degrees(theta)
-#
-#         return theta
-#
-#     def lookat(self, obj) -> None:
-#         """
-#         Look at another object (Objects or Locations)
-#         :param obj: the Object/Location to look at.
-#         :return: None
-#         """
-#
-#         theta = self.angleto(obj)
-#         self.rotate(theta)
-#
-#     def forward(self, distance: float) -> None:
-#         """
-#         Move the Renderable forward by distance at its current heading (rotation/angle)
-#         :param distance: the distance to move forward (hypotenuse)
-#         :return: None
-#         """
-#
-#         dx = distance * math.sin(math.radians(self._angle))
-#         dy = distance * -math.cos(math.radians(self._angle))
-#
-#         self.move(dx, dy)
-#
-#     def backward(self, distance: float) -> None:
-#         """
-#         Move the Renderable backward by distance at its current heading (rotation/angle)
-#         :param distance: the distance to move backward (hypotenuse)
-#         :return: None
-#         """
-#
-#         self.forward(-distance)
-#
-#     def color(self, color: Color = None) -> Color:
-#         """
-#         Get or set the color of the object
-#         :param color: the color to set to, if any
-#         :return: the color of the object
-#         """
-#
-#         if color is not None:
-#             verify(color, Color)
-#             self._color = color
-#             self.update()
-#
-#         return self._color
-#
-#     def border(self, color: Color = None, width: float = None, fill: bool = None) -> Color:
-#         """
-#         Add or get the border of the object
-#         :param color: the color to set the border too, set to Color.NONE to remove border
-#         :param width: the width of the border
-#         :param fill: whether to fill the polygon.
-#         :return: The Color of the border
-#         """
-#
-#         update = False
-#
-#         if color is not None:
-#             verify(color, Color)
-#             self._border = color
-#             update = True
-#         if fill is not None:
-#             verify(fill, bool)
-#             self._fill = fill
-#             update = True
-#         if width is not None:
-#             verify(width, (float, int))
-#             self._border_width = width
-#             update = True
-#
-#         if update:
-#             self.update()
-#
-#         return self._border
-#
-#     def border_width(self, width: float = None) -> float:
-#         """
-#         Gets or sets the border width
-#         :param width: the border width to set to
-#         :return: the border width
-#         """
-#
-#         if width is not None:
-#             verify(width, (float, int))
-#             self._border_width = width
-#             self.update()
-#
-#         return self._border_width
-#
-#     def fill(self, fill: bool = None) -> bool:
-#         """
-#         Returns or sets the current fill boolean
-#         :param fill: a new fill value, whether to fill the polygon
-#         :return: the fill value
-#         """
-#
-#         if fill is not None:
-#             verify(fill, bool)
-#             self._fill = fill
-#             self.update()
-#
-#         return self._fill
-#
-#     def distance(self, obj) -> float:
-#         """
-#         Returns the distance between two objs or locations in pixels (center to center)
-#         :param obj: the Renderable/location to check distance between
-#         :return: the distance between this obj and the passed Renderable/Location.
-#         """
-#
-#         if type(obj) is not Location and not isinstance(obj, Renderable):
-#             raise InvalidArgumentError(f'.distance() must be passed a Renderable or a Location! '
-#                                        f'(Passed: {type(obj)}')
-#
-#         location = obj if type(obj) is Location else obj.center()
-#
-#         return math.sqrt((location.x() - self.center().x()) ** 2 + (location.y() - self.center().y()) ** 2)
-#
-#     def visible(self, visible: bool = None) -> bool:
-#         """
-#         Get or set the visibility of the renderable.
-#         :param visible: the new visibility value, if any
-#         :return: the visibility value
-#         """
-#
-#         if visible is not None:
-#             verify(visible, bool)
-#             self._visible = visible
-#             self.update()
-#
-#         return self._visible
-#
-#     def transform(self, transform: tuple = None) -> tuple:
-#         """
-#         Get or set the transform of the Renderable.
-#         Transforms represent the width, height, and rotation of Renderables.
-#
-#         You can retrieve a Transform from a Renderable with this method and set the transform the same way.
-#         :param transform: the transform to set to, if any.
-#         :return: the transform
-#         """
-#
-#         if transform is not None:
-#             verify(transform, tuple)
-#             if not len(transform) == 3:
-#                 raise InvalidArgumentError('Ensure you are passing in a Transform from another object or a '
-#                                            'tuple in the following order: (width, height, rotation)')
-#             verify(transform[0], (float, int), transform[1], (float, int), transform[2], (float, int))
-#             self.width(transform[0])
-#             self.height(transform[1])
-#             self.rotation(transform[2])
-#
-#         return self.width(), self.height(), self.rotation()
-#
-#     def clone(self):
-#         """
-#         Clone this renderable!
-#         :return: a Renderable
-#         """
-#
-#         constructor = type(self)
-#
-#         return constructor(self._screen, self.x(), self.y(), self.width(), self.height(), self.color(), self.border(),
-#                            self.fill(), self.rotation(), self.visible())
-#
-#     def vertices(self) -> list:
-#         """
-#         Returns the list of vertices for the Renderable.
-#         (The vertices will be returned clockwise, starting from the top-leftmost point)
-#         :return: a list of Locations representing the vertices
-#         """
-#         return self._get_vertices()
-#
-#     def bounds(self) -> (Location, float, float):
-#         """
-#         Get the location and dimensions of a bounding box that contains the entire shape
-#         :return: a tuple containing the Location, width, and height.
-#         """
-#
-#         x0, y0, x1, y1 = self._screen._screen.cv.bbox(self._ref)
-#         location = self._screen.create_location(x0, y0, canvas=True)
-#
-#         return location, (x1 - x0), (y1 - y0)
-#
-#     def contains(self, *args) -> bool:
-#         """
-#         Returns whether or not a Location is contained within the object.
-#         :param args: You may pass in either two numbers, a Location, or a tuple containing and x and y point.
-#         :return: a boolean value representing whether or not the point is within the vertices of the object.
-#         """
-#
-#         x, y = 0, 0
-#         count = 0
-#
-#         if len(args) == 1:
-#             verify(args, (tuple, Location))
-#             if type(args[0]) is Location:
-#                 x = args[0].x()
-#                 y = args[0].y()
-#             elif type(args[0]) is tuple and len(args[0]) == 2:
-#                 x = args[0][0]
-#                 y = args[0][1]
-#         elif len(args) == 2:
-#             verify(args[0], (float, int), args[1], (float, int))
-#             if type(args[0]) is not float and type(args[0]) is not int \
-#                     and type(args[1]) is not float and type(args[1]) is not int:
-#                 raise InvalidArgumentError('Passed arguments must be numbers (x, y), '
-#                                            'or you may pass a location/tuple.')
-#             x = args[0]
-#             y = args[1]
-#         else:
-#             raise InvalidArgumentError('You must pass in a tuple, Location, or two numbers (x, y)!')
-#
-#         # If the point isn't remotely near us, we don't need to perform any calculations.
-#         if not isinstance(self, CustomRenderable) and self._angle == 0:
-#             if self.y() > 0 and self.x() > 0:
-#                 if not (self.x() <= x <= (self.x() + self.width()) and self.y() <= y <= (self.y() + self.height())):
-#                     return False
-#
-#         # the contains algorithm uses the line-intersects algorithm to determine if a point is within a polygon.
-#         # we are going to cast a ray from our point to the positive x. (left to right)
-#
-#         shape = self.vertices()
-#         shape = tuple(shape[:]) + (shape[0],)  # Add the first vertex back again to get the last edge.
-#
-#         point1 = shape[0]
-#         for i in range(1, len(shape)):
-#             # A cool trick that gets the next index in an array, or the first index if i is the last index.
-#             # (since we start at index 1)
-#             point2 = shape[i % len(shape)]
-#
-#             # make sure we're in the ballpark on the y axis (actually able to intersect on the x axis)
-#             if y > min(point1.y(), point2.y()):
-#
-#                 # Same thing as above
-#                 if y <= max(point1.y(), point2.y()):
-#
-#                     # Make sure our x is at least less than the max x of this line. (since we're travelling right)
-#                     if x <= max(point1.x(), point2.x()):
-#
-#                         # If our y's are equal, that means this line is flat on the x, which makes us tricked until now.
-#                         # (We now realize we were never in the ballpark in the first place.
-#                         if point1.y() != point2.y():
-#
-#                             # Now we get a possible intersection point from left to right.
-#                             intersects_x = (y - point1.y()) * (point2.x() - point1.x()) / \
-#                                            (point2.y() - point1.y()) + point1.x()
-#
-#                             # if the line was vertical or we actually intersected it
-#                             if point1.x() == point2.x() or x <= intersects_x:
-#                                 count += 1
-#
-#             # move up the ladder next vertices and edge
-#             point1 = point2
-#
-#         return not (count % 2 == 0)
-#
-#     def overlaps(self, other: 'Renderable') -> bool:
-#         """
-#         Returns if this object is overlapping with the passed object.
-#         :param other: another Renderable instance.
-#         :return: true if they are overlapping, false if not.
-#         """
-#
-#         if not isinstance(other, Renderable):
-#             raise TypeError('Passed non-renderable into Renderable#overlaps(), which takes only Renderables!')
-#
-#         x = self.x()
-#         y = self.y()
-#         width = self.width()
-#         height = self.height()
-#
-#         other_x = other.x()
-#         other_y = other.y()
-#         other_width = other.width()
-#         other_height = other.height()
-#
-#         # Only optimize if the angle is not zero.
-#         if self._angle % 360 == 0 and other._angle % 360 == 0:
-#             min_ax = x
-#             max_ax = x + width
-#
-#             min_bx = other_x
-#             max_bx = other_x + other_width
-#
-#             min_ay = y
-#             max_ay = y + height
-#
-#             min_by = other_y
-#             max_by = other_y + other_height
-#
-#             a_left_b = max_ax < min_bx
-#             a_right_b = min_ax > max_bx
-#             a_above_b = min_ay > max_by
-#             a_below_b = max_ay < min_by
-#         else:
-#             hypotenuse = math.sqrt(width ** 2 + height ** 2) + 1
-#             other_hypotenuse = math.sqrt(other_width ** 2 + other_height ** 2) + 1
-#
-#             center = Location(x + width / 2, y + height / 2)
-#             other_center = Location(other_x + other_width / 2, other_y + other_height / 2)
-#
-#             min_ax = center.x() - (hypotenuse / 2)
-#             max_ax = center.x() + (hypotenuse / 2)
-#
-#             min_bx = other_center.x() - (other_hypotenuse / 2)
-#             max_bx = other_center.x() + (other_hypotenuse / 2)
-#
-#             min_ay = center.y() - (hypotenuse / 2)
-#             max_ay = center.y() + (hypotenuse / 2)
-#
-#             min_by = other_center.y() - (other_hypotenuse / 2)
-#             max_by = other_center.y() + (other_hypotenuse / 2)
-#
-#             a_left_b = max_ax < min_bx
-#             a_right_b = min_ax > max_bx
-#             a_above_b = min_ay > max_by
-#             a_below_b = max_ay < min_by
-#
-#
-#
-#         # Do a base check to make sure they are even remotely near each other.
-#         # TODO: Re-optimize with rotation in mind.
-#         # if other._angle % 360 == 0 and self._angle % 360 == 0:
-#         if a_left_b or a_right_b or a_above_b or a_below_b:
-#             return False
-#
-#         # Check if one shape is entirely inside the other shape
-#         if (min_ax >= min_bx and max_ax <= max_bx) and (min_ay >= min_by and max_ay <= max_by):
-#             return True
-#
-#         if (min_bx >= min_ax and max_bx <= max_ax) and (min_by >= min_ay and max_by <= max_ay):
-#             return True
-#
-#         # Next we are going to use a sweeping line algorithm.
-#         # Essentially we will process the lines on the x axis, one coordinate at a time (imagine a vertical line scan).
-#         # Then we will look for their orientations. We will essentially make sure its impossible they do not cross.
-#         shape1 = self.vertices()
-#
-#         # noinspection PyProtectedMember
-#         shape2 = other.vertices()
-#
-#         # Orientation method that will determine if it is a triangle (and in what direction [cc or ccw]) or a line.
-#         def orientation(point1: Location, point2: Location, point3: Location) -> str:
-#             """
-#             Internal method that will determine the orientation of three points. They can be a clockwise triangle,
-#             counterclockwise triangle, or a co-linear line segment.
-#             :param point1: the first point of the main line segment
-#             :param point2: the second point of the main line segment
-#             :param point3: the third point to check from another line segment
-#             :return: the orientation of the passed points
-#             """
-#             result = (float(point2.y() - point1.y()) * (point3.x() - point2.x())) - \
-#                      (float(point2.x() - point1.x()) * (point3.y() - point2.y()))
-#
-#             if result > 0:
-#                 return 'clockwise'
-#             elif result < 0:
-#                 return 'counter-clockwise'
-#             else:
-#                 return 'co-linear'
-#
-#         def point_on_segment(point1: Location, point2: Location, point3: Location) -> bool:
-#             """
-#             Returns if point3 lies on the segment formed by point1 and point2.
-#             """
-#
-#             return max(point1.x(), point3.x()) >= point2.x() >= min(point1.x(), point3.x()) \
-#                    and max(point1.y(), point3.y()) >= point2.y() >= min(point1.y(), point3.y())
-#
-#         # Okay to begin actually detecting orientations, we want to loop through some edges. But only ones that are
-#         # relevant. In order to do this we will first have to turn the list of vertices into a list of edges.
-#         # Then we will look through the lists of edges and find the ones closest to each other.
-#
-#         shape1_edges = []
-#         shape2_edges = []
-#
-#         shape1 = tuple(shape1[:]) + (shape1[0],)
-#         shape2 = tuple(shape2[:]) + (shape2[0],)
-#
-#         shape1_point1 = shape1[0]
-#         for i in range(1, len(shape1)):
-#             shape1_point2 = shape1[i % len(shape1)]  # 1, 2, 3, 3 % 5
-#             shape1_edges.append((shape1_point1, shape1_point2))
-#             shape1_point1 = shape1_point2
-#
-#         shape2_point1 = shape2[0]
-#         for i in range(1, len(shape2)):
-#             shape2_point2 = shape2[i % len(shape2)]
-#             shape2_edges.append((shape2_point1, shape2_point2))
-#             shape2_point1 = shape2_point2
-#
-#         # Now we are going to test the four orientations that the segments form
-#         for edge1 in shape1_edges:
-#             for edge2 in shape2_edges:
-#                 orientation1 = orientation(edge1[0], edge1[1], edge2[0])
-#                 orientation2 = orientation(edge1[0], edge1[1], edge2[1])
-#                 orientation3 = orientation(edge2[0], edge2[1], edge1[0])
-#                 orientation4 = orientation(edge2[0], edge2[1], edge1[1])
-#
-#                 # If orientations 1 and 2 are different as well as 3 and 4 then they intersect!
-#                 if orientation1 != orientation2 and orientation3 != orientation4:
-#                     return True
-#
-#                 # There's some special cases we should check where a point from one segment is on the other segment
-#                 if orientation1 == 'co-linear' and point_on_segment(edge1[0], edge2[0], edge1[1]):
-#                     return True
-#
-#                 if orientation2 == 'co-linear' and point_on_segment(edge1[0], edge2[1], edge1[1]):
-#                     return True
-#
-#                 if orientation3 == 'co-linear' and point_on_segment(edge2[0], edge1[0], edge2[1]):
-#                     return True
-#
-#                 if orientation4 == 'co-linear' and point_on_segment(edge2[0], edge1[1], edge2[1]):
-#                     return True
-#
-#         # If none of the above conditions were ever met we just return False. Hopefully we are correct xD.
-#         return False
-#
-#     # noinspection PyProtectedMember
-#     # noinspection PyUnresolvedReferences
-#     def _get_vertices(self):
-#         real_shape = self._vertices
-#         # real_shape.reverse()
-#         #
-#         # min_distance = 999999
-#         # top_left_index = 0
-#         # for i, location in enumerate(real_shape):
-#         #     distance = math.sqrt((location.x()) ** 2 + (location.y()) ** 2)
-#         #     if distance < min_distance:
-#         #         min_distance = distance
-#         #         top_left_index = i
-#         #
-#         # real_shape = real_shape[top_left_index:] + real_shape[:top_left_index]
-#
-#         return real_shape
-#
-#     def _setup(self):
-#         if not hasattr(self, '_shape'):
-#             raise AttributeError('An error occured while initializing a Renderable: '
-#                                  'Is _shape set? (Advanced Users Only)')
-#
-#         shape = self._shape  # List of normal vertices.
-#
-#         width = self._width
-#         height = self._height
-#
-#         scale_factor = (width / PIXEL_RATIO, height / PIXEL_RATIO)
-#
-#         cx = 0
-#         cy = 0
-#
-#         vertices = [Location(vertex[0], vertex[1]) for vertex in shape]
-#
-#         for vertex in vertices:
-#             vertex.moveto(scale_factor[0] * (vertex.x() - cx) + cx, -scale_factor[1] * (vertex.y() - cy) + cy)
-#
-#             vertex.move(self.x() + width / 2, self.y() + height / 2)
-#
-#         self._vertices = vertices
-#
-#         self._vertices = self._rotate(self._vertices, self._angle)
-#
-#         tk_vertices = []  # we need to convert to tk's coordinate system.
-#         for vertex in self._vertices:
-#             tk_vertices.append((vertex.x() - (self._screen.width() / 2),
-#                                 (vertex.y() - (self._screen.height() / 2))))
-#
-#         state = tk.NORMAL if self._visible else tk.HIDDEN
-#         color_state = self._color if self._fill else Color.NONE
-#
-#         # noinspection PyProtectedMember
-#         self._ref = self._screen._canvas.create_polygon(
-#             tk_vertices,
-#             fill=self._screen._colorstr(color_state),
-#             outline=self._screen._screen._colorstr(self._border.__value__()),
-#             width=self._border_width,
-#             state=state,
-#             joinstyle=tk.MITER
-#         )
-#         # self.update() # CustomPolygon(self._screen, vertices)
-#
-#     def _rotate(self, vertices: list, angle: float, pivot: Location = None) -> list:
-#         # We have to update here since we cannot remember previous rotations (update method call won't cut it)!
-#         # vertices = self._vertices
-#
-#         # First get some values that we going to use later
-#         theta = math.radians(angle)
-#         cosine = math.cos(theta)
-#         sine = math.sin(theta)
-#
-#         if pivot is None:
-#             centroid_x = self.center().x()
-#             centroid_y = self.center().y()
-#         else:
-#             centroid_x = pivot.x()
-#             centroid_y = pivot.y()
-#
-#         new_vertices = []
-#         for vertex in vertices:
-#             # We have to create these separately because they're ironically used in each others calculations xD
-#             old_x = vertex.x() - centroid_x
-#             old_y = vertex.y() - centroid_y
-#
-#             new_x = (old_x * cosine - old_y * sine) + centroid_x
-#             new_y = (old_x * sine + old_y * cosine) + centroid_y
-#             new_vertices.append(Location(new_x, new_y))
-#
-#         return new_vertices
-#
-#     def update(self):
-#         self._check()
-#
-#         old_ref = self._ref
-#         shape = self._shape  # List of normal vertices.
-#
-#         width = self._width
-#         height = self._height
-#
-#         scale_factor = (width / PIXEL_RATIO, height / PIXEL_RATIO)
-#
-#         cx = 0
-#         cy = 0
-#
-#         vertices = [Location(vertex[0], vertex[1]) for vertex in shape]
-#         self._vertices = vertices
-#
-#         for vertex in vertices:
-#             vertex.moveto(scale_factor[0] * (vertex.x() - cx) + cx, -scale_factor[1] * (vertex.y() - cy) + cy)
-#
-#             vertex.move(self.x() + width / 2, self.y() + height / 2)
-#
-#         self._vertices = self._rotate(self._vertices, self._angle)
-#         self._last_angle = self._angle
-#
-#         tk_vertices = []  # we need to convert to tk's coordinate system.
-#         for vertex in self._vertices:
-#             tk_vertices.append((vertex.x() - (self._screen.width() / 2),
-#                                 (vertex.y() - (self._screen.height() / 2))))
-#
-#         state = tk.NORMAL if self._visible else tk.HIDDEN
-#         color_state = self._color if self._fill else Color.NONE
-#
-#         try:
-#             # noinspection PyProtectedMember
-#             self._ref = self._screen._canvas.create_polygon(
-#                 tk_vertices,
-#                 fill=self._screen._colorstr(color_state),
-#                 outline=self._screen._screen._colorstr(self._border.__value__()),
-#                 width=self._border_width,
-#                 state=state,
-#                 joinstyle=tk.MITER
-#             )
-#
-#             self._screen._canvas.tag_lower(self._ref, old_ref)
-#             self._screen._canvas.delete(old_ref)
-#         except:
-#             pass
-#
-
 class Renderable(Object):
     """
-    Test class for new itemconfigure-based pyDraw objects.
+    Base class for drawable, transformable shapes.
 
-    Update method is now only used for changes in position (and possibly changes that cannot be configured and require
-    the item to be remade)
+    Dimensions are signed. Before rotation, a negative width extends left
+    of the anchor and a negative height extends upward. Use :meth:`bounds`
+    for the enclosing box with nonnegative dimensions.
+
+    Subclasses provide their own geometry and rendering details. ``update()``
+    synchronizes the rendered object with its current state; subclasses may
+    rebuild geometry when a change cannot be applied in place.
     """
+
+    # bounds() cache. Class-level defaults so every subclass inherits them, even
+    # ones like CustomPolygon that build their state without calling __init__.
+    # Keyed on the transform parameters (see bounds()); the first compute on an
+    # instance shadows these with per-instance values.
+    _bounds_sig = None
+    _bounds_cache = None
+
+    def _pen_location(self) -> Location:
+        return self.center()
+
+    def _render_color(self, color):
+        return None if color == Color.NONE else color.rgb()
+
+    def _render_node(self):
+        return PolygonNode(
+            self._render_id,
+            tuple((vertex.x(), vertex.y()) for vertex in self.vertices()),
+            self._render_color(self._color) if self._fill else None,
+            self._render_color(self._border),
+            self._border_width,
+            self._visible,
+        )
+
+    def _register_render(self):
+        self._render_id = self._screen._register_render_source(self._render_node)
+        self._ref = self._render_id
+
+    def _restore_render(self):
+        self._screen._register_render_source(self._render_node, self._render_id)
+
+    def _invalidate_render(self):
+        self._invalidate_compounds()
+        self._screen._invalidate_render(self._render_id)
 
     def __init__(self, screen: Screen, x: float = 0, y: float = 0, width: float = 10, height: float = 10,
                  color: Color = Color('black'),
@@ -1163,6 +530,8 @@ class Renderable(Object):
                  rotation: float = 0,
                  visible: bool = True,
                  location: Location = None):
+        verify(width, (float, int), height, (float, int), color, Color, border, (Color, None),
+               fill, bool, rotation, (float, int), visible, bool)
         super().__init__(screen, x, y, location)
         self._width = width
         self._height = height
@@ -1193,6 +562,18 @@ class Renderable(Object):
     def location(self) -> Location:
         return self._location
 
+    @_overload
+    def move(self, dx: float, dy: float) -> None: ...
+
+    @_overload
+    def move(self, location: Location) -> None: ...
+
+    @_overload
+    def move(self, dxy: Tuple[float, float]) -> None: ...
+
+    @_overload
+    def move(self, *, dx: float = ..., dy: float = ...) -> None: ...
+
     def move(self, *args, **kwargs) -> None:
         """
         Can take either a tuple, Location, or two numbers (dx, dy)
@@ -1200,12 +581,22 @@ class Renderable(Object):
         :return: None
         """
 
+        before_x = self._location._x
+        before_y = self._location._y
         self._location.move(*args, **kwargs)
+        self._translate(self._location._x - before_x, self._location._y - before_y)
 
-        new_location = self._screen.canvas_location(self._location.x(), self._location.y())
-        self._screen._canvas.moveto(self._ref, new_location.x(), new_location.y())
-        self._update_coords()
-        # self.update()
+    @_overload
+    def moveto(self, x: float, y: float) -> None: ...
+
+    @_overload
+    def moveto(self, location: Location) -> None: ...
+
+    @_overload
+    def moveto(self, xy: Tuple[float, float]) -> None: ...
+
+    @_overload
+    def moveto(self, *, x: float = ..., y: float = ...) -> None: ...
 
     def moveto(self, *args, **kwargs) -> None:
         """
@@ -1214,16 +605,34 @@ class Renderable(Object):
         :return: None
         """
 
+        before_x = self._location._x
+        before_y = self._location._y
         self._location.moveto(*args, **kwargs)
+        self._translate(self._location._x - before_x, self._location._y - before_y)
 
-        new_location = self._screen.canvas_location(self._location.x(), self._location.y())
-        self._screen._canvas.moveto(self._ref, new_location.x(), new_location.y())
-        self._update_coords()
-        # self.update()
+    def _translate(self, dx: float, dy: float) -> None:
+        """
+        Shift the object by (dx, dy) without rebuilding its geometry.
+
+        A translation moves every vertex by the same delta and leaves the
+        rotation untouched, so we can shift the canvas item relatively (a
+        single C-level canvas op) and shift the cached vertices in place,
+        rather than re-deriving them from the shape via _update_coords().
+        """
+
+        if dx == 0 and dy == 0:
+            return
+
+        for vertex in self._vertices:
+            vertex._x += dx
+            vertex._y += dy
+
+        self._invalidate_render()
+        self._sync_pen()
 
     def width(self, width: float = None) -> float:
         """
-        Get or set the width of the object.
+        Get or set the width of the Renderable.
 
         :param width: the width to set to in pixels, if any
         :return: the width of the object
@@ -1232,25 +641,13 @@ class Renderable(Object):
         if width is not None:
             verify(width, (float, int))
             self._width = width
-            new_location = self._screen.canvas_location(self._location.x(), self._location.y())
-            new_location2 = self._screen.canvas_location(self._location.x() + self._width,
-                                                         self._location.y() + self._height)
-
-            new_coords = [new_location[0], new_location[1], new_location2[0], new_location[1],
-                          new_location2[0], new_location2[1], new_location[0], new_location2[1]]
-
-            if self._angle % 360 != 0:
-                self._update_coords()
-            else:
-                # self._screen._canvas.coords(self._ref, new_coords)
-                self._update_coords()
-            # self.update()
+            self._update_coords()
 
         return self._width
 
     def height(self, height: float = None) -> float:
         """
-        Get or set the height of the object
+        Get or set the height of the Renderable.
 
         :param height: the height to set to in pixels, if any
         :return: the height of the object
@@ -1259,26 +656,26 @@ class Renderable(Object):
         if height is not None:
             verify(height, (float, int))
             self._height = height
-
-
-            new_location = self._screen.canvas_location(self._location.x(), self._location.y())
-            new_location2 = self._screen.canvas_location(self._location.x() + self._width,
-                                                         self._location.y() + self._height)
-            new_coords = [new_location[0], new_location[1], new_location2[0], new_location[1],
-                          new_location2[0], new_location2[1], new_location[0], new_location2[1]]
-
-            if self._angle % 360 != 0:
-                self._update_coords()
-            else:
-                # self._screen._canvas.coords(self._ref, new_coords)
-                self._update_coords()
-            # self.update()
+            self._update_coords()
 
         return self._height
 
+    @_overload
+    def center(self, x: float, y: float, *, centroid: bool = ...) -> Location: ...
+
+    @_overload
+    def center(self, location: Location, *, centroid: bool = ...) -> Location: ...
+
+    @_overload
+    def center(self, *, move_to: Location = ..., x: float = ..., y: float = ..., centroid: bool = ...) -> Location: ...
+
     def center(self, *args, **kwargs) -> Location:
         """
-        Returns the location of the center
+        Get or set the object's center.
+
+        By default the center is the midpoint of the object's unrotated
+        bounding rectangle. With ``centroid=True``, it is the arithmetic mean
+        of the current vertices (not an area-weighted polygon centroid).
 
         :param move_to: if defined, Move the center to a new Location (Easily center objects!)
         :param x: if defined, move the center x-coordinate to the specified value
@@ -1286,32 +683,88 @@ class Renderable(Object):
         :return: Location object representing center of Renderable
         """
 
-        centroid = False
+        verify_keywords(kwargs, ('move_to', 'x', 'y', 'centroid'), 'Renderable#center()')
+
+        centroid = kwargs.get('centroid', False)
+        if type(centroid) is not bool:
+            raise InvalidArgumentError(
+                'Renderable#center(): centroid must be a bool.'
+            )
+
+        has_keyword_move = any(key in kwargs for key in ('move_to', 'x', 'y'))
+
+        # Complete positional setters are the animation hot path. Dispatching
+        # directly to _center preserves CustomPolygon specialization while
+        # avoiding a current-center lookup, clone, and Location.moveto parse.
+        if not has_keyword_move and len(args) == 2:
+            x, y = args
+            if ((type(x) is float or type(x) is int)
+                    and (type(y) is float or type(y) is int)):
+                return self._center(Location._raw(x, y), centroid=centroid)
+
+        if not has_keyword_move and len(args) == 1:
+            target = args[0]
+            if type(target) is Location:
+                return self._center(
+                    Location._raw(target._x, target._y), centroid=centroid,
+                )
+            if (type(target) is tuple and len(target) == 2
+                    and (type(target[0]) is float or type(target[0]) is int)
+                    and (type(target[1]) is float or type(target[1]) is int)):
+                return self._center(
+                    Location._raw(target[0], target[1]), centroid=centroid,
+                )
+
+        # Complete keyword setters can skip the same current-center work. Keep
+        # mixed move_to/x/y calls on the compatibility parser below, where the
+        # later x/y values intentionally override move_to components.
+        if len(args) == 0 and 'move_to' in kwargs \
+                and 'x' not in kwargs and 'y' not in kwargs:
+            target = kwargs['move_to']
+            if type(target) is Location:
+                return self._center(
+                    Location._raw(target._x, target._y), centroid=centroid,
+                )
+            if (type(target) is tuple and len(target) == 2
+                    and (type(target[0]) is float or type(target[0]) is int)
+                    and (type(target[1]) is float or type(target[1]) is int)):
+                return self._center(
+                    Location._raw(target[0], target[1]), centroid=centroid,
+                )
+
+        if len(args) == 0 and 'move_to' not in kwargs \
+                and 'x' in kwargs and 'y' in kwargs:
+            x, y = kwargs['x'], kwargs['y']
+            if ((type(x) is float or type(x) is int)
+                    and (type(y) is float or type(y) is int)):
+                return self._center(Location._raw(x, y), centroid=centroid)
+
         if len(args) == 0:
-            if len(kwargs) > 0:
-                if 'centroid' in kwargs:
-                    if type(kwargs['centroid']) is bool:
-                        centroid = kwargs['centroid']
-                    else:
-                        raise InvalidArgumentError(
-                            ".center() requires a boolean for centroid (whether to return a bounds "
-                            "center or a calculated centroid).")
-            return self._center(centroid=centroid)
+            # centroid is only a getter modifier; without an actual move request
+            # (positional args or move_to/x/y) this is a pure getter.
+            if not has_keyword_move:
+                return self._center(centroid=centroid)
 
         location = Location(self._center(centroid=centroid))
 
         if len(args) != 0:
-            if type(args[0]) is Location or type(args[0]) is tuple:
+            if len(args) == 1 and (type(args[0]) is Location or type(args[0]) is tuple):
                 location.moveto(args[0])
             elif type(args[0]) == float or type(args[0]) is int:
                 if len(args) != 2:
-                    raise InvalidArgumentError(".center() requires both x and y passed unless using keywords.")
+                    raise InvalidArgumentError(
+                        'Renderable#center(): expected both x and y.'
+                    )
                 elif type(args[1]) is not float and type(args[1]) is not int:
-                    raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
+                    raise InvalidArgumentError(
+                        'Renderable#center(): expected a tuple/Location or two numbers (x, y).'
+                    )
 
                 location.moveto(args[0], args[1])
             else:
-                raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
+                raise InvalidArgumentError(
+                    'Renderable#center(): expected a tuple/Location or two numbers (x, y).'
+                )
 
         if len(kwargs) != 0:
             # TODO: Shouldn't this be called "location", not "move_to"
@@ -1319,49 +772,42 @@ class Renderable(Object):
                 if type(kwargs['move_to']) is Location or type(kwargs['move_to']) is tuple:
                     location.moveto(kwargs['move_to'])
                 else:
-                    raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
+                    raise InvalidArgumentError(
+                        'Renderable#center(): expected a tuple/Location or two numbers (x, y).'
+                    )
 
             if 'x' in kwargs:
                 if type(kwargs['x']) is float or type(kwargs['x']) is int:
                     location.x(kwargs['x'])
                 else:
-                    raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
+                    raise InvalidArgumentError(
+                        'Renderable#center(): expected a tuple/Location or two numbers (x, y).'
+                    )
             if 'y' in kwargs:
                 if type(kwargs['y']) is float or type(kwargs['y']) is int:
                     location.y(kwargs['y'])
                 else:
-                    raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
-            if 'centroid' in kwargs:
-                if type(kwargs['centroid']) is bool:
-                    centroid = kwargs['centroid']
-                else:
-                    raise InvalidArgumentError(".center() requires a boolean for centroid (whether to return a bounds "
-                                               "center or a calculated centroid).")
-
+                    raise InvalidArgumentError(
+                        'Renderable#center(): expected a tuple/Location or two numbers (x, y).'
+                    )
         return self._center(location, centroid)
 
     def _center(self, move_to: Location = None, centroid: bool = False):
+        if centroid:
+            # This remains the historical vertex mean, not an area-weighted
+            # polygon centroid.
+            center_x = sum(vertex._x for vertex in self._vertices) / len(self._vertices)
+            center_y = sum(vertex._y for vertex in self._vertices) / len(self._vertices)
+        else:
+            center_x = self._location._x + self._width / 2
+            center_y = self._location._y + self._height / 2
+
         if move_to is not None:
             verify(move_to, Location)
-            self.moveto(move_to.x() - self.width() / 2, move_to.y() - self.height() / 2)
+            self.move(move_to._x - center_x, move_to._y - center_y)
+            return move_to
 
-        if not centroid:
-            return Location(self.x() + self.width() / 2, self.y() + self.height() / 2)
-
-        # We are going to create a centroid, so we can rotate the points around a realistic center
-        # Sorry for those of you that get weird rotations..
-        x_list = []
-        y_list = []
-
-        for vertex in self._vertices:
-            x_list.append(vertex.x())
-            y_list.append(vertex.y())
-
-        # Create a simple centroid (not full centroid)
-        centroid_x = sum(x_list) / len(y_list)
-        centroid_y = sum(y_list) / len(x_list)
-
-        return Location(centroid_x, centroid_y)
+        return Location._raw(center_x, center_y)
 
     def rotation(self, angle: float = None) -> float:
         """
@@ -1375,7 +821,6 @@ class Renderable(Object):
             verify(angle, (float, int))
             self._angle = angle
             self._update_coords()
-            # self.update()
 
         return self._angle % 360
 
@@ -1401,9 +846,11 @@ class Renderable(Object):
         if isinstance(obj, Object):
             obj = obj.location()
         elif type(obj) is not Location and type(obj) is not tuple:
-            raise InvalidArgumentError('Renderable#lookat() must be passed either a renderable or a location!')
+            raise InvalidArgumentError(
+                f'Renderable#angleto(): expected a Renderable or Location; received {type(obj)} ({obj!r}).'
+            )
 
-        location = Location(obj[0], obj[1])
+        location = Location(obj)
         # theta = -math.atan2(location.x() - self.x(), location.y() - self.y()) - math.radians(self.rotation())
         theta = math.atan2(location.y() - self.center().y(), location.x() - self.center().x()) \
                 - math.radians(self.rotation()) + math.pi / 2
@@ -1455,12 +902,12 @@ class Renderable(Object):
 
         if color is not None:
             verify(color, Color)
+
+            if self._color == color:
+                return self._color
+
             self._color = color
-            # TODO: Can probably improve this speed with a custom _colorstr function on declaration
-            color_state = self._color if self._fill else Color.NONE
-            self._screen._canvas.itemconfigure(self._ref,
-                                               fill=self._screen._colorstr(color_state))
-            # self.update()
+            self._invalidate_render()
 
         return self._color
 
@@ -1474,27 +921,21 @@ class Renderable(Object):
         :return: The Color of the border
         """
 
-        update = False
+        verify(color, (Color, None), width, (float, int, None), fill, (bool, None))
 
+        update = False
         if color is not None:
-            verify(color, Color)
             self._border = color
             update = True
         if fill is not None:
-            verify(fill, bool)
             self._fill = fill
             update = True
         if width is not None:
-            verify(width, (float, int))
             self._border_width = width
             update = True
 
         if update:
-            color_state = self._color if self._fill else Color.NONE
-            self._screen._canvas.itemconfigure(self._ref, fill=self._screen._colorstr(color_state),
-                                               outline=self._screen._screen._colorstr(self._border.__value__()),
-                                               width=self._border_width)
-            # self.update()
+            self._invalidate_render()
 
         return self._border
 
@@ -1509,8 +950,7 @@ class Renderable(Object):
         if width is not None:
             verify(width, (float, int))
             self._border_width = width
-            self._screen._canvas.itemconfigure(self._ref, width=self._border_width)
-            # self.update()
+            self._invalidate_render()
 
         return self._border_width
 
@@ -1525,24 +965,27 @@ class Renderable(Object):
         if fill is not None:
             verify(fill, bool)
             self._fill = fill
-
-            color_state = self._color if self._fill else Color.NONE
-            self._screen._canvas.itemconfigure(self._ref, fill=self._screen._colorstr(color_state))
-            # self.update()
+            self._invalidate_render()
 
         return self._fill
 
     def distance(self, obj) -> float:
         """
-        Returns the distance between two objs or locations in pixels (center to center)
+        Return the center-to-center Euclidean distance in pixels.
+
+        A ``Location`` is measured from this object's center; a Renderable is
+        measured from the other object's reported center. This is not an
+        edge-to-edge or collision distance.
 
         :param obj: the Renderable/location to check distance between
         :return: the distance between this obj and the passed Renderable/Location.
         """
 
         if type(obj) is not Location and not isinstance(obj, Renderable):
-            raise InvalidArgumentError(f'.distance() must be passed a Renderable or a Location! '
-                                       f'(Passed: {type(obj)}')
+            raise InvalidArgumentError(
+                f'Renderable#distance(): expected a Renderable or Location; '
+                f'received {type(obj)} ({obj!r}).'
+            )
 
         location = obj if type(obj) is Location else obj.center()
 
@@ -1559,10 +1002,7 @@ class Renderable(Object):
         if visible is not None:
             verify(visible, bool)
             self._visible = visible
-
-            state = tk.NORMAL if self._visible else tk.HIDDEN
-            self._screen._canvas.itemconfigure(self._ref, state=state)
-            # self.update()
+            self._invalidate_render()
 
         return self._visible
 
@@ -1580,30 +1020,41 @@ class Renderable(Object):
         if transform is not None:
             verify(transform, tuple)
             if not len(transform) == 3:
-                raise InvalidArgumentError('Ensure you are passing in a Transform from another object or a '
-                                           'tuple in the following order: (width, height, rotation)')
+                raise InvalidArgumentError(
+                    'Renderable#transform(): expected (width, height, rotation).'
+                )
             verify(transform[0], (float, int), transform[1], (float, int), transform[2], (float, int))
-            self.width(transform[0])
-            self.height(transform[1])
-            self.rotation(transform[2])
 
-        return self.width(), self.height(), self.rotation()
+            update_width = transform[0] != self._width
+            update_height = transform[1] != self._height
+            update_rotation = transform[2] % 360 != self._angle % 360
+
+            if not update_width and not update_height and not update_rotation:
+                return self._width, self._height, self._angle % 360
+
+            self._width = transform[0]
+            self._height = transform[1]
+            self._angle = transform[2]
+
+            self._update_coords()
+
+        return self._width, self._height, self._angle % 360
 
     def clone(self):
-        """
-        Clone this renderable!
-
-        :return: a Renderable
-        """
-
-        constructor = type(self)
-        return constructor(self._screen, self.x(), self.y(), self.width(), self.height(), self.color(), self.border(),
-                           self.fill(), self.rotation(), self.visible())
+        """Create an independent shape with the same geometry and appearance."""
+        clone = type(self)(self._screen, self.x(), self.y(), self.width(), self.height(),
+                           self.color(), self.border(), self.fill(),
+                           rotation=self.rotation(), visible=self.visible())
+        clone.border_width(self.border_width())
+        return clone
 
     def vertices(self) -> list:
         """
-        Returns the list of vertices for the Renderable.
-        (The vertices will be returned clockwise, starting from the top-leftmost point)
+        Return the shape's vertices as ``Location`` objects.
+
+        Vertex count and ordering are subclass-specific; callers should not
+        assume that every Renderable starts at the top-left corner or uses the
+        same winding order.
 
         :return: a list of Locations representing the vertices
         """
@@ -1618,14 +1069,36 @@ class Renderable(Object):
         :return: a tuple containing the Location, width, and height.
         """
 
-        x0 = y0 = x1 = y1 = 0
-        try:
-            x0, y0, x1, y1 = self._screen._screen.cv.bbox(self._ref)
-            location = self._screen.create_location(x0, y0, canvas=True)
-        except (tk.TclError, TypeError):
-            return self.location().clone().move(-self.width() * .05, -self.height() * 0.5), self.width() * 1.5, self.height() * 1.5
+        # Bounds only change when the object is moved/rotated/resized, so key a
+        # cache on those transform parameters. Repeated queries between moves --
+        # e.g. the same object across an all-pairs or one-vs-many overlaps() sweep
+        # -- then reuse the result instead of re-querying the canvas each time.
+        loc = self._location
+        sig = (loc._x, loc._y, self._angle, self._width, self._height)
+        if sig == self._bounds_sig:
+            return self._bounds_cache
 
-        return location, (x1 - x0), (y1 - y0)
+        vertices = self.vertices()
+        x_values = [vertex.x() for vertex in vertices]
+        y_values = [vertex.y() for vertex in vertices]
+        result = (
+            Location(min(x_values), min(y_values)),
+            max(x_values) - min(x_values),
+            max(y_values) - min(y_values),
+        )
+
+        self._bounds_sig = sig
+        self._bounds_cache = result
+        return result
+
+    @_overload
+    def contains(self, __x: float, __y: float) -> bool: ...
+
+    @_overload
+    def contains(self, __location: Location) -> bool: ...
+
+    @_overload
+    def contains(self, __xy: Tuple[float, float]) -> bool: ...
 
     def contains(self, *args) -> bool:
         """
@@ -1635,92 +1108,86 @@ class Renderable(Object):
         :return: a boolean value representing whether the point is within the vertices of the object.
         """
 
-        x, y = 0, 0
-        count = 0
-
-        if len(args) == 1:
-            verify(args, (tuple, Location))
-            if type(args[0]) is Location:
-                x = args[0].x()
-                y = args[0].y()
-            elif type(args[0]) is tuple and len(args[0]) == 2:
-                x = args[0][0]
-                y = args[0][1]
-        elif len(args) == 2:
-            verify(args[0], (float, int), args[1], (float, int))
-            if type(args[0]) is not float and type(args[0]) is not int \
-                    and type(args[1]) is not float and type(args[1]) is not int:
-                raise InvalidArgumentError('Passed arguments must be numbers (x, y), '
-                                           'or you may pass a location/tuple.')
-            x = args[0]
-            y = args[1]
+        if len(args) == 2 and all(type(value) in (int, float) for value in args):
+            x, y = args
         else:
-            raise InvalidArgumentError('You must pass in a tuple, Location, or two numbers (x, y)!')
+            x, y = Location(*args)
 
-        # If the point isn't remotely near us, we don't need to perform any calculations.
-        if not isinstance(self, CustomRenderable) and self._angle == 0:
-            if self.y() > 0 and self.x() > 0:
-                if not (self.x() <= x <= (self.x() + self.width()) and self.y() <= y <= (self.y() + self.height())):
-                    return False
+        # A polygon's vertices can extend outside its nominal dimensions.
+        # The anchor can be either end of each axis when dragging or resizing.
+        if not isinstance(self, (CustomRenderable, Polygon)) and self._angle == 0:
+            x1, y1 = self.x(), self.y()
+            x2, y2 = x1 + self.width(), y1 + self.height()
+            if not (x1 <= x <= x2 or x2 <= x <= x1):
+                return False
+            if not (y1 <= y <= y2 or y2 <= y <= y1):
+                return False
 
-        # the contains algorithm uses the line-intersects algorithm to determine if a point is within a polygon.
-        # we are going to cast a ray from our point to the positive x. (left to right)
+        # Pre-extract raw (x, y) floats once so the ray-cast loop does pure
+        # float math instead of calling Location.x()/.y() on every vertex, every
+        # pass. This is the single biggest cost for high-vertex shapes.
+        vertices = [(vertex.x(), vertex.y()) for vertex in self.vertices()]
+        return self._contains_point(vertices, x, y)
 
-        shape = self.vertices()
-        shape = tuple(shape[:]) + (shape[0],)  # Add the first vertex back again to get the last edge.
+    @staticmethod
+    def _contains_point(vertices: list, x: float, y: float) -> bool:
+        """
+        Test whether raw coordinates contain a point.
 
-        point1 = shape[0]
-        for i in range(1, len(shape)):
+        This internal form skips public argument validation and lets collision
+        checks reuse vertices that have already been converted to numeric tuples.
+        """
+
+        count = 0
+        n = len(vertices)
+
+        p1x, p1y = vertices[0]
+        for i in range(1, n + 1):
             # A cool trick that gets the next index in an array, or the first index if i is the last index.
             # (since we start at index 1)
-            point2 = shape[i % len(shape)]
+            p2x, p2y = vertices[i % n]
 
             # make sure we're in the ballpark on the y-axis (actually able to intersect on the x-axis)
-            if y > min(point1.y(), point2.y()):
+            if y > (p1y if p1y < p2y else p2y):
 
                 # Same thing as above
-                if y <= max(point1.y(), point2.y()):
+                if y <= (p1y if p1y > p2y else p2y):
 
                     # Make sure our x is at least less than the max x of this line. (since we're travelling right)
-                    if x <= max(point1.x(), point2.x()):
+                    if x <= (p1x if p1x > p2x else p2x):
 
                         # If our y's are equal, that means this line is flat on the x, which makes us tricked until now.
                         # We now realize we were never in the ballpark in the first place.
-                        if point1.y() != point2.y():
+                        if p1y != p2y:
 
                             # Now we get a possible intersection point from left to right.
-                            intersects_x = (y - point1.y()) * (point2.x() - point1.x()) / \
-                                           (point2.y() - point1.y()) + point1.x()
+                            intersects_x = (y - p1y) * (p2x - p1x) / (p2y - p1y) + p1x
 
                             # if the line was vertical or we actually intersected it
-                            if point1.x() == point2.x() or x <= intersects_x:
+                            if p1x == p2x or x <= intersects_x:
                                 count += 1
 
             # move up the ladder next vertices and edge
-            point1 = point2
+            p1x, p1y = p2x, p2y
 
         return not (count % 2 == 0)
 
-    def overlaps(self, other: 'Renderable') -> bool:
-        """
-        Returns if this object is overlapping with the passed object.
-
-        :param other: another Renderable instance.
-        :return: true if they are overlapping, false if not.
-        """
+    def overlaps(self, other: 'Union[Renderable, CompoundObject]') -> bool:
+        """Test for contact with a shape or any renderable member of a group."""
 
         if not isinstance(other, Renderable):
-            raise TypeError('Passed non-renderable into Renderable#overlaps(), which takes only Renderables!')
+            # CompoundObject imports Renderable. Defer this import until both exist.
+            from pydraw.compound import CompoundObject
 
-        if self._visible:
-            bounds = self.bounds()
-        else:
-            bounds = Location(self.x() - self.width() * .5, self.y() - self.height() * .5), self.width() * 1.5, self.height() * 1.5
+            if isinstance(other, CompoundObject):
+                return other.overlaps(self)
+            raise InvalidArgumentError(
+                f'Renderable.overlaps(): expected a Renderable or CompoundObject, received {type(other).__name__}.'
+            )
 
-        if other._visible:
-            other_bounds = other.bounds()
-        else:
-            other_bounds = Location(other.x() - other.width() * .5, other.y() - other.height() * .5), other.width() * 1.5, other.height() * 1.5
+        # Visibility only controls drawing. Collisions use the same live geometry.
+        bounds = self.bounds()
+        other_bounds = other.bounds()
 
         min_ax = bounds[0].x()
         max_ax = min_ax + bounds[1]
@@ -1739,71 +1206,51 @@ class Renderable(Object):
         a_above_b = min_ay > max_by
         a_below_b = max_ay < min_by
 
-        # Only optimize if the angle is not zero.
-        # if self._angle % 360 == 0 and other._angle % 360 == 0:
-        #     min_ax = x
-        #     max_ax = x + width
-        #
-        #     min_bx = other_x
-        #     max_bx = other_x + other_width
-        #
-        #     min_ay = y
-        #     max_ay = y + height
-        #
-        #     min_by = other_y
-        #     max_by = other_y + other_height
-        #
-        #     a_left_b = max_ax < min_bx
-        #     a_right_b = min_ax > max_bx
-        #     a_above_b = min_ay > max_by
-        #     a_below_b = max_ay < min_by
-        # else:
-        #     hypotenuse = math.sqrt(width ** 2 + height ** 2) + 1
-        #     other_hypotenuse = math.sqrt(other_width ** 2 + other_height ** 2) + 1
-        #
-        #     center = Location(x + width / 2, y + height / 2)
-        #     other_center = Location(other_x + other_width / 2, other_y + other_height / 2)
-        #
-        #     min_ax = center.x() - (hypotenuse / 2)
-        #     max_ax = center.x() + (hypotenuse / 2)
-        #
-        #     min_bx = other_center.x() - (other_hypotenuse / 2)
-        #     max_bx = other_center.x() + (other_hypotenuse / 2)
-        #
-        #     min_ay = center.y() - (hypotenuse / 2)
-        #     max_ay = center.y() + (hypotenuse / 2)
-        #
-        #     min_by = other_center.y() - (other_hypotenuse / 2)
-        #     max_by = other_center.y() + (other_hypotenuse / 2)
-        #
-        #     a_left_b = max_ax < min_bx
-        #     a_right_b = min_ax > max_bx
-        #     a_above_b = min_ay > max_by
-        #     a_below_b = max_ay < min_by
-
-        # Do a base check to make sure they are even remotely near each other.
-        # TODO: Re-optimize with rotation in mind.
-        # if other._angle % 360 == 0 and self._angle % 360 == 0:
         if a_left_b or a_right_b or a_above_b or a_below_b:
             return False
 
+        vertices1 = None
+        vertices2 = None
+        shape1 = None
+        shape2 = None
+
         # Check if one shape is entirely inside the other shape
         if (min_ax >= min_bx and max_ax <= max_bx) and (min_ay >= min_by and max_ay <= max_by):
-            return True
+            vertices1 = self.vertices()
+            point = vertices1[0]
+            vertices2 = other.vertices()
+            shape2 = [(vertex.x(), vertex.y()) for vertex in vertices2]
+            if self._contains_point(shape2, point.x(), point.y()):
+                return True
 
         if (min_bx >= min_ax and max_bx <= max_ax) and (min_by >= min_ay and max_by <= max_ay):
-            return True
+            if vertices2 is None:
+                vertices2 = other.vertices()
+            point = vertices2[0]
+            if vertices1 is None:
+                vertices1 = self.vertices()
+            shape1 = [(vertex.x(), vertex.y()) for vertex in vertices1]
+            if self._contains_point(shape1, point.x(), point.y()):
+                return True
 
         # Next we are going to use a sweeping line algorithm.
         # Essentially we will process the lines on the x-axis, one coordinate at a time (imagine a vertical line scan).
         # Then we will look for their orientations. We will essentially make sure its impossible they do not cross.
-        shape1 = self.vertices()
-
-        # noinspection PyProtectedMember
-        shape2 = other.vertices()
+        # Pre-extract raw (x, y) floats once. The edge-vs-edge test below is
+        # O(n*m) and previously called Location.x()/.y() millions of times on
+        # high-vertex shapes; from here on we work on plain float tuples instead.
+        if shape1 is None:
+            if vertices1 is None:
+                vertices1 = self.vertices()
+            shape1 = [(vertex.x(), vertex.y()) for vertex in vertices1]
+        if shape2 is None:
+            if vertices2 is None:
+                # noinspection PyProtectedMember
+                vertices2 = other.vertices()
+            shape2 = [(vertex.x(), vertex.y()) for vertex in vertices2]
 
         # Orientation method that will determine if it is a triangle (and in what direction [cc or ccw]) or a line.
-        def orientation(point1: Location, point2: Location, point3: Location) -> str:
+        def orientation(point1, point2, point3) -> int:
             """
             Internal method that will determine the orientation of three points. They can be a clockwise triangle,
             counterclockwise triangle, or a co-linear line segment.
@@ -1811,25 +1258,25 @@ class Renderable(Object):
             :param point1: the first point of the main line segment
             :param point2: the second point of the main line segment
             :param point3: the third point to check from another line segment
-            :return: the orientation of the passed points
+            :return: the orientation of the passed points (1 clockwise, -1 counter-clockwise, 0 co-linear)
             """
-            result = (float(point2.y() - point1.y()) * (point3.x() - point2.x())) - \
-                     (float(point2.x() - point1.x()) * (point3.y() - point2.y()))
+            result = (float(point2[1] - point1[1]) * (point3[0] - point2[0])) - \
+                     (float(point2[0] - point1[0]) * (point3[1] - point2[1]))
 
             if result > 0:
-                return 'clockwise'
+                return 1
             elif result < 0:
-                return 'counter-clockwise'
+                return -1
             else:
-                return 'co-linear'
+                return 0
 
-        def point_on_segment(point1: Location, point2: Location, point3: Location) -> bool:
+        def point_on_segment(point1, point2, point3) -> bool:
             """
             Returns if point3 lies on the segment formed by point1 and point2.
             """
 
-            return max(point1.x(), point3.x()) >= point2.x() >= min(point1.x(), point3.x()) \
-                   and max(point1.y(), point3.y()) >= point2.y() >= min(point1.y(), point3.y())
+            return max(point1[0], point3[0]) >= point2[0] >= min(point1[0], point3[0]) \
+                   and max(point1[1], point3[1]) >= point2[1] >= min(point1[1], point3[1])
 
         # Okay to begin actually detecting orientations, we want to loop through some edges. But only ones that are
         # relevant. In order to do this we will first have to turn the list of vertices into a list of edges.
@@ -1853,35 +1300,54 @@ class Renderable(Object):
             shape2_edges.append((shape2_point1, shape2_point2))
             shape2_point1 = shape2_point2
 
-        # Now we are going to test the four orientations that the segments form
+        # Now we are going to test the four orientations that the segments form.
+        # For each edge of shape1 we compute its bounding box once, then skip any
+        # edge of shape2 whose bounding box cannot touch it -- this prunes the vast
+        # majority of the O(n*m) pairs when the shapes only meet (or miss) in a
+        # small region, which is the common case.
         for edge1 in shape1_edges:
+            p1, p2 = edge1
+            e1_min_x = p1[0] if p1[0] < p2[0] else p2[0]
+            e1_max_x = p1[0] if p1[0] > p2[0] else p2[0]
+            e1_min_y = p1[1] if p1[1] < p2[1] else p2[1]
+            e1_max_y = p1[1] if p1[1] > p2[1] else p2[1]
+
             for edge2 in shape2_edges:
+                p3, p4 = edge2
+
+                # Reject this pair if the two edges' bounding boxes don't overlap;
+                # disjoint boxes can neither cross nor share a co-linear point.
+                if e1_max_x < (p3[0] if p3[0] < p4[0] else p4[0]) or \
+                        (p3[0] if p3[0] > p4[0] else p4[0]) < e1_min_x or \
+                        e1_max_y < (p3[1] if p3[1] < p4[1] else p4[1]) or \
+                        (p3[1] if p3[1] > p4[1] else p4[1]) < e1_min_y:
+                    continue
+
                 orientation1 = orientation(edge1[0], edge1[1], edge2[0])
                 orientation2 = orientation(edge1[0], edge1[1], edge2[1])
                 orientation3 = orientation(edge2[0], edge2[1], edge1[0])
                 orientation4 = orientation(edge2[0], edge2[1], edge1[1])
 
-                # print(orientation1, orientation2, orientation3, orientation4)
-
-                # If orientations 1 and 2 are different as well as 3 and 4 then they intersect!
-                if orientation1 != orientation2 and orientation3 != orientation4:
+                # If orientations 1 and 2 are strictly opposite as well as 3 and 4 then they intersect!
+                # (Strict opposite signs -- a plain != would count a co-linear 0 as a crossing and
+                # mis-fire on floating-point-collinear edges that don't actually touch.)
+                if orientation1 * orientation2 < 0 and orientation3 * orientation4 < 0:
                     return True
 
                 # There's some special cases we should check where a point from one segment is on the other segment
-                if orientation1 == 'co-linear' and point_on_segment(edge1[0], edge2[0], edge1[1]):
+                if orientation1 == 0 and point_on_segment(edge1[0], edge2[0], edge1[1]):
                     return True
 
-                if orientation2 == 'co-linear' and point_on_segment(edge1[0], edge2[1], edge1[1]):
+                if orientation2 == 0 and point_on_segment(edge1[0], edge2[1], edge1[1]):
                     return True
 
-                if orientation3 == 'co-linear' and point_on_segment(edge2[0], edge1[0], edge2[1]):
+                if orientation3 == 0 and point_on_segment(edge2[0], edge1[0], edge2[1]):
                     return True
 
-                if orientation4 == 'co-linear' and point_on_segment(edge2[0], edge1[1], edge2[1]):
+                if orientation4 == 0 and point_on_segment(edge2[0], edge1[1], edge2[1]):
                     return True
 
         # If none of the above conditions were ever met we just return False. Hopefully we are correct xD.
-        # print('no conditions met')
         return False
 
     def _get_vertices(self):
@@ -1898,7 +1364,10 @@ class Renderable(Object):
         width = self._width
         height = self._height
 
-        scale_factor = (width / PIXEL_RATIO, height / PIXEL_RATIO)
+        scale_factor = (
+            width / _NORMALIZED_SHAPE_SIZE,
+            height / _NORMALIZED_SHAPE_SIZE,
+        )
 
         cx = 0
         cy = 0
@@ -1913,25 +1382,7 @@ class Renderable(Object):
         self._vertices = vertices
 
         self._vertices = self._rotate(self._vertices, self._angle)
-
-        tk_vertices = []  # we need to convert to tk's coordinate system.
-        for vertex in self._vertices:
-            tk_vertices.append((vertex.x() - (self._screen.width() / 2),
-                                (vertex.y() - (self._screen.height() / 2))))
-
-        state = tk.NORMAL if self._visible else tk.HIDDEN
-        color_state = self._color if self._fill else Color.NONE
-
-        # noinspection PyProtectedMember
-        self._ref = self._screen._canvas.create_polygon(
-            tk_vertices,
-            fill=self._screen._colorstr(color_state),
-            outline=self._screen._screen._colorstr(self._border.__value__()),
-            width=self._border_width,
-            state=state,
-            joinstyle=tk.MITER
-        )
-        # self.update() # CustomPolygon(self._screen, vertices)
+        self._register_render()
 
     def _rotate(self, vertices: list, angle: float, pivot: Location = None) -> list:
         # We have to update here since we cannot remember previous rotations (update method call won't cut it)!
@@ -1964,313 +1415,172 @@ class Renderable(Object):
     def _update_coords(self):
         shape = self._shape  # List of normal vertices.
 
-        width = self._width
-        height = self._height
+        # Hoist per-object constants out of the vertex loops. (cx/cy were always
+        # 0, so the old `(v - c) + c` was a no-op.)
+        scale_x = self._width / _NORMALIZED_SHAPE_SIZE
+        scale_y = self._height / _NORMALIZED_SHAPE_SIZE
+        offset_x = self.x() + self._width / 2
+        offset_y = self.y() + self._height / 2
 
-        scale_factor = (width / PIXEL_RATIO, height / PIXEL_RATIO)
-
-        cx = 0
-        cy = 0
-
-        vertices = [Location(vertex[0], vertex[1]) for vertex in shape]
-
-        for vertex in vertices:
-            vertex.moveto(scale_factor[0] * (vertex.x() - cx) + cx, -scale_factor[1] * (vertex.y() - cy) + cy)
-
-            vertex.move(self.x() + width / 2, self.y() + height / 2)
-
-        self._vertices = vertices
+        # Build the final vertices directly, instead of creating each Location
+        # and then re-parsing args through moveto()/move() per vertex.
+        vertices = [Location._raw(scale_x * vertex[0] + offset_x,
+                                  -scale_y * vertex[1] + offset_y) for vertex in shape]
 
         if self._angle % 360 != 0:
-            self._vertices = self._rotate(self._vertices, self._angle)
-
-        tk_vertices = []  # we need to convert to tk's coordinate system.
-        for vertex in self._vertices:
-            tk_vertices.append(vertex.x() - (self._screen.width() / 2))
-            tk_vertices.append((vertex.y() - (self._screen.height() / 2)))
-
-        self._screen._canvas.coords(self._ref, tk_vertices)
+            vertices = self._rotate(vertices, self._angle)
+        self._vertices = vertices
+        self._invalidate_render()
 
     def update(self):
         self._check()
-
-        old_ref = self._ref
-        shape = self._shape  # List of normal vertices.
-
-        width = self._width
-        height = self._height
-
-        scale_factor = (width / PIXEL_RATIO, height / PIXEL_RATIO)
-
-        cx = 0
-        cy = 0
-
-        vertices = [Location(vertex[0], vertex[1]) for vertex in shape]
-        self._vertices = vertices
-
-        for vertex in vertices:
-            vertex.moveto(scale_factor[0] * (vertex.x() - cx) + cx, -scale_factor[1] * (vertex.y() - cy) + cy)
-
-            vertex.move(self.x() + width / 2, self.y() + height / 2)
-
-        self._vertices = self._rotate(self._vertices, self._angle)
+        self._update_coords()
         self._last_angle = self._angle
-
-        tk_vertices = []  # we need to convert to tk's coordinate system.
-        for vertex in self._vertices:
-            tk_vertices.append((vertex.x() - (self._screen.width() / 2),
-                                (vertex.y() - (self._screen.height() / 2))))
-
-        state = tk.NORMAL if self._visible else tk.HIDDEN
-        color_state = self._color if self._fill else Color.NONE
-
-        try:
-            # noinspection PyProtectedMember
-            self._ref = self._screen._canvas.create_polygon(
-                tk_vertices,
-                fill=self._screen._colorstr(color_state),
-                outline=self._screen._screen._colorstr(self._border.__value__()),
-                width=self._border_width,
-                state=state,
-                joinstyle=tk.MITER
-            )
-
-            self._screen._canvas.tag_lower(self._ref, old_ref)  # noqa
-            self._screen._canvas.delete(old_ref)  # noqa
-        except:
-            pass
 
 
 class CustomRenderable(Renderable):
-    """
-    A wrapper class to distintify classes that extend Renderable but have some custom functionality.
-    """
+    """Base class for renderables that provide their own geometry or drawing behavior."""
     pass
 
 
 class RoundedRectangle(CustomRenderable):
     """
-    CustomRenderable that creates a rounded rectangle utilizing the border system.
-    As a result borders are unavailable and immutable in this Object.
+    A rectangle with rounded corners.
+
+    The requested radius is retained by :meth:`radius`, while the effective
+    geometry clamps it to half the rectangle's width and height.
     """
 
-    @overload(Screen, (int, float), (int, float), (int, float), (int, float))
-    def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
-                 color: Color = Color('black'),
-                 radius: float = 10,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._screen = screen
-        self._screen.add(self)
+    if TYPE_CHECKING:
+        @_overload
+        def __init__(self, screen: Screen, x: float, y: float, width: float, height: float, color: Color = ..., border: Optional[Color] = ..., fill: bool = ..., rotation: float = ..., visible: bool = ..., radius: float = ...) -> None: ...
 
-        self._vertices = [Location(x, y), Location(x + width, y), Location(x + width, y + height),
-                          Location(x, y + height)]
-        self._shape = ((-10, 10), (10, 10), (10, -10), (-10, -10))
+        @_overload
+        def __init__(self, screen: Screen, location: Location, width: float, height: float, color: Color = ..., border: Optional[Color] = ..., fill: bool = ..., rotation: float = ..., visible: bool = ..., radius: float = ...) -> None: ...
 
-        self._location = Location(x, y)
-        self._width = width
-        self._height = height
-        self._color = color
-        self._border = color
-        self._fill = fill
-        self._angle = rotation
-        self._visible = visible
-        self._border_width = radius
+        def __init__(self, *args, **kwargs) -> None: ...
 
-        self._setup()
+    else:
+        @overload(Screen, (int, float), (int, float), (int, float), (int, float),
+                  Color, Color, bool, (int, float), bool, (int, float))
+        def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
+                     color: Color = Color('black'),
+                     border: Color = None,
+                     fill: bool = True,
+                     rotation: float = 0,
+                     visible: bool = True,
+                     radius: float = 10):
+            self._radius = self._validate_radius(radius)
+            super().__init__(screen, x, y, width, height, color, border,
+                             fill, rotation, visible)
 
-    @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color)
-    def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
-                 color: Color = Color('black'),
-                 radius: float = 10,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._screen = screen
-        self._screen.add(self)
-
-        self._vertices = [Location(x, y), Location(x + width, y), Location(x + width, y + height),
-                          Location(x, y + height)]
-        self._shape = ((-10, 10), (10, 10), (10, -10), (-10, -10))
-
-        self._location = Location(x, y)
-        self._width = width
-        self._height = height
-        self._color = color
-        self._border = color
-        self._fill = fill
-        self._angle = rotation
-        self._visible = visible
-        self._border_width = radius
-
-        self._setup()
-
-    @overload(Screen, Location, (int, float), (int, float))
-    def __init__(self, screen: Screen, location: Location, width: float, height: float,
-                 color: Color = Color('black'),
-                 radius: float = 10,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._screen = screen
-        self._screen.add(self)
-
-        self._vertices = [Location(location.x(), location.y()), Location(location.x() + width, location.y()), Location(location.x() + width, location.y() + height),
-                          Location(location.x(), location.y() + height)]
-        self._shape = ((-10, 10), (10, 10), (10, -10), (-10, -10))
-
-        self._location = location.clone()
-        self._width = width
-        self._height = height
-        self._color = color
-        self._border = color
-        self._fill = fill
-        self._angle = rotation
-        self._visible = visible
-        self._border_width = radius
-
-        self._setup()
-
-    @overload(Screen, Location, (int, float), (int, float), Color)
-    def __init__(self, screen: Screen, location: Location, width: float, height: float,
-                 color: Color = Color('black'),
-                 radius: float = 10,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._screen = screen
-        self._screen.add(self)
-
-        self._vertices = [Location(location.x(), location.y()), Location(location.x() + width, location.y()), Location(location.x() + width, location.y() + height),
-                          Location(location.x(), location.y() + height)]
-        self._shape = ((-10, 10), (10, 10), (10, -10), (-10, -10))
-
-        self._location = location.clone()
-        self._width = width
-        self._height = height
-        self._color = color
-        self._border = color
-        self._fill = fill
-        self._angle = rotation
-        self._visible = visible
-        self._border_width = radius
-
-        self._setup()
-
-    # We redefine the border method to do nothing
-    # def border(self, color: Color = None, width: float = 1, fill: bool = None) -> Color:
-    #     raise NotImplemented("This method is not allowed for `Rounded` shapes.")
-    border = property(doc='(!) Disallowed inherited')
+        @overload(Screen, Location, (int, float), (int, float), Color, Color,
+                  bool, (int, float), bool, (int, float))
+        def __init__(self, screen: Screen, location: Location, width: float, height: float,
+                     color: Color = Color('black'),
+                     border: Color = None,
+                     fill: bool = True,
+                     rotation: float = 0,
+                     visible: bool = True,
+                     radius: float = 10):
+            self._radius = self._validate_radius(radius)
+            super().__init__(screen, location.x(), location.y(), width, height,
+                             color, border, fill, rotation, visible)
 
     def radius(self, radius: float = None) -> float:
         """
-        Set the border radius of the rounded shape.
+        Get or set the requested corner radius in pixels.
 
-        :param radius: the radius to set to (not pixel accurate)
+        The rendered radius is clamped to no more than half the current width
+        and height, so a requested value can be larger than the effective
+        corner radius.
+
+        :param radius: the radius to set
         :return: the radius
         """
 
         if radius is not None:
-            self._border_width = radius
-            self.update()
+            self._radius = self._validate_radius(radius)
+            self._bounds_sig = None
+            self._update_coords()
 
-        return self._border_width
+        return self._radius
+
+    @staticmethod
+    def _validate_radius(radius):
+        verify(radius, (float, int))
+        if radius < 0:
+            raise InvalidArgumentError(
+                'RoundedRectangle#radius(): radius must be non-negative.'
+            )
+        return radius
+
+    def clone(self) -> 'RoundedRectangle':
+        clone = RoundedRectangle(
+            self._screen,
+            self.x(),
+            self.y(),
+            self.width(),
+            self.height(),
+            self.color(),
+            self.border(),
+            self.fill(),
+            self.rotation(),
+            self.visible(),
+            self.radius(),
+        )
+        clone.border_width(self.border_width())
+        return clone
 
     def _setup(self):
-        if not hasattr(self, '_shape'):
-            raise AttributeError('An error occured while initializing a Renderable: '
-                                 'Is _shape set? (Advanced Users Only)')
+        self._rebuild_vertices()
+        self._register_render()
 
-        shape = self._shape  # List of normal vertices.
-
+    def _rebuild_vertices(self):
+        radius = min(self._radius, abs(self._width) / 2, abs(self._height) / 2)
+        x = self.x()
+        y = self.y()
         width = self._width
         height = self._height
 
-        scale_factor = (width / PIXEL_RATIO, height / PIXEL_RATIO)
+        if radius == 0:
+            vertices = [
+                Location._raw(x, y),
+                Location._raw(x + width, y),
+                Location._raw(x + width, y + height),
+                Location._raw(x, y + height),
+            ]
+        else:
+            segments = max(2, min(8, int(math.ceil(radius / 4))))
+            # Reflect the corner offsets and arcs along with the rectangle.
+            rx = math.copysign(radius, width)
+            ry = math.copysign(radius, height)
+            corners = (
+                (x + width - rx, y + ry, -90),
+                (x + width - rx, y + height - ry, 0),
+                (x + rx, y + height - ry, 90),
+                (x + rx, y + ry, 180),
+            )
+            vertices = []
+            for center_x, center_y, start_angle in corners:
+                for step in range(segments + 1):
+                    angle = math.radians(start_angle + 90 * step / segments)
+                    vertices.append(Location._raw(
+                        center_x + rx * math.cos(angle),
+                        center_y + ry * math.sin(angle),
+                    ))
 
-        cx = 0
-        cy = 0
-
-        vertices = [Location(vertex[0], vertex[1]) for vertex in shape]
-
-        for vertex in vertices:
-            vertex.moveto(scale_factor[0] * (vertex.x() - cx) + cx, -scale_factor[1] * (vertex.y() - cy) + cy)
-
-            vertex.move(self.x() + width / 2, self.y() + height / 2)
-
+        if self._angle % 360 != 0:
+            vertices = self._rotate(vertices, self._angle)
         self._vertices = vertices
 
-        self._vertices = self._rotate(self._vertices, self._angle)
-
-        tk_vertices = []  # we need to convert to tk's coordinate system.
-        for vertex in self._vertices:
-            tk_vertices.append((vertex.x() - (self._screen.width() / 2),
-                                (vertex.y() - (self._screen.height() / 2))))
-
-        state = tk.NORMAL if self._visible else tk.HIDDEN
-        color_state = self._color if self._fill else Color.NONE
-
-        print(self._border_width)
-        # noinspection PyProtectedMember
-        self._ref = self._screen._canvas.create_polygon(
-            tk_vertices,
-            fill=self._screen._colorstr(color_state),
-            outline=self._screen._colorstr(self._color),  # self._screen._screen._colorstr(self._border.__value__()),
-            width=self._border_width,
-            state=state,
-            joinstyle=tk.ROUND
-        )
-        # self.update() # CustomPolygon(self._screen, vertices)
+    def _update_coords(self):
+        self._rebuild_vertices()
+        self._invalidate_render()
 
     def update(self):
         self._check()
-
-        old_ref = self._ref
-        shape = self._shape  # List of normal vertices.
-
-        width = self._width
-        height = self._height
-
-        scale_factor = (width / PIXEL_RATIO, height / PIXEL_RATIO)
-
-        cx = 0
-        cy = 0
-
-        vertices = [Location(vertex[0], vertex[1]) for vertex in shape]
-        self._vertices = vertices
-
-        for vertex in vertices:
-            vertex.moveto(scale_factor[0] * (vertex.x() - cx) + cx, -scale_factor[1] * (vertex.y() - cy) + cy)
-
-            vertex.move(self.x() + width / 2, self.y() + height / 2)
-
-        self._vertices = self._rotate(self._vertices, self._angle)
-        self._last_angle = self._angle
-
-        tk_vertices = []  # we need to convert to tk's coordinate system.
-        for vertex in self._vertices:
-            tk_vertices.append((vertex.x() - (self._screen.width() / 2),
-                                (vertex.y() - (self._screen.height() / 2))))
-
-        state = tk.NORMAL if self._visible else tk.HIDDEN
-        color_state = self._color if self._fill else Color.NONE
-
-        try:
-            # noinspection PyProtectedMember
-            self._ref = self._screen._canvas.create_polygon(
-                tk_vertices,
-                fill=self._screen._colorstr(color_state),
-                outline=self._screen._screen._colorstr(self._border.__value__()),
-                width=self._border_width,
-                state=state,
-                joinstyle=tk.ROUND
-            )
-
-            self._screen._canvas.tag_lower(self._ref, old_ref)
-            self._screen._canvas.delete(old_ref)
-        except:
-            pass
+        self._update_coords()
 
 
 # noinspection PyProtectedMember
@@ -2286,6 +1596,21 @@ class CustomPolygon(CustomRenderable):
                  fill: bool = True,
                  rotation: float = 0,
                  visible: bool = True):
+        verify(screen, Screen, color, Color, border, (Color, None), fill, bool,
+               rotation, (float, int), visible, bool)
+        if not isinstance(vertices, (list, tuple)) or len(vertices) < 3:
+            raise InvalidArgumentError(
+                'CustomPolygon(): expected at least three vertices.'
+            )
+
+        real_vertices = []
+        for vertex in vertices:
+            if type(vertex) is not Location and type(vertex) is not tuple:
+                raise InvalidArgumentError(
+                    'CustomPolygon(): each vertex must be a Location or (x, y) tuple.'
+                )
+            real_vertices.append(Location(vertex))
+
         self._screen = screen
         self._color = color
         self._border = border if border is not None else Color.NONE
@@ -2294,56 +1619,48 @@ class CustomPolygon(CustomRenderable):
         self._angle = rotation
         self._visible = visible
 
-        self._screen._add(self)
+        xmin = min(vertex.x() for vertex in real_vertices)
+        xmax = max(vertex.x() for vertex in real_vertices)
+        ymin = min(vertex.y() for vertex in real_vertices)
+        ymax = max(vertex.y() for vertex in real_vertices)
 
-        if len(vertices) < 3:
-            raise InvalidArgumentError('Must pass at least 3 vertices to CustomPolygon!')
-
-        xmin = vertices[0][0]
-        xmax = vertices[0][0]
-        ymin = vertices[0][1]
-        ymax = vertices[0][1]
-
-        real_vertices = []
-        for vertex in vertices:
-            new_vertex = Location(vertex[0], vertex[1])
-            real_vertices.append(new_vertex)
-
-            if new_vertex.x() < xmin:
-                xmin = new_vertex.x()
-            if new_vertex.x() > xmax:
-                xmax = new_vertex.x()
-
-            if new_vertex.y() < ymin:
-                ymin = new_vertex.y()
-            if new_vertex.y() > ymax:
-                ymax = new_vertex.y()
-
-        self._num_sides = len(real_vertices)
         self._vertices = real_vertices
-        self._current_vertices = self._vertices
+        self._current_vertices = [vertex.clone() for vertex in real_vertices]
+
+        # Pending translation not yet folded into _current_vertices. move() just
+        # accumulates the delta here (O(1)); vertices() applies it once, lazily,
+        # collapsing any run of moves into a single pass. See _flush_vertices().
+        self._vertex_offset = [0.0, 0.0]
+
         self._location = Location(xmin, ymin)
-        self._width = xmax - xmin
-        self._height = ymax - ymin
+        self._base_width = self._width = xmax - xmin
+        self._base_height = self._height = ymax - ymin
 
-        color_state = self._color if self._fill else Color.NONE
+        self._base_location = self._location.clone()
+        mean_x = sum(v.x() for v in real_vertices) / len(real_vertices)
+        mean_y = sum(v.y() for v in real_vertices) / len(real_vertices)
+        self._pivot_x = (mean_x - xmin) / self._base_width if self._base_width else 0
+        self._pivot_y = (mean_y - ymin) / self._base_height if self._base_height else 0
 
-        tk_vertices = []  # we need to convert to tk's coordinate system.
-        for vertex in real_vertices:
-            tk_vertices.append((vertex.x() - (self._screen.width() / 2),
-                                (vertex.y() - (self._screen.height() / 2))))
-        state = tk.NORMAL if self._visible else tk.HIDDEN
+        self._screen._add(self)
+        self._register_render()
 
-        self._ref = self._screen._screen.cv.create_polygon(
-            tk_vertices,
-            fill=self._screen._colorstr(color_state),
-            outline=self._screen._screen._colorstr(self._border.__value__()),
-            width=self._border_width,
-            state=state
-        )
+        if self._angle % 360 != 0:
+            self._update_coords()
 
-        self._pen = Pen(screen, self._location.x(), self._location.y())
-        self._pen._object = self
+        self._pen = None
+
+    @_overload
+    def move(self, dx: float, dy: float) -> None: ...
+
+    @_overload
+    def move(self, location: Location) -> None: ...
+
+    @_overload
+    def move(self, dxy: Tuple[float, float]) -> None: ...
+
+    @_overload
+    def move(self, *, dx: float = ..., dy: float = ...) -> None: ...
 
     def move(self, *args, **kwargs):
         """
@@ -2352,16 +1669,33 @@ class CustomPolygon(CustomRenderable):
         :return: None
         """
 
-        self._location.move(*args, **kwargs)
+        before_x = self._location._x
+        before_y = self._location._y
+        self._location.move(*args, **kwargs)  # Does the arg parsing for us
 
-        new_location = self._screen.canvas_location(self._location.x(), self._location.y())
-        self._screen._canvas.moveto(self._ref, new_location.x(), new_location.y())
+        # Use a relative canvas move (exact) rather than moveto(), which
+        # positions by the item's bounding box and lands 1px off because the
+        # outline inflates the bbox beyond the geometry coordinates.
+        dx = self._location._x - before_x
+        dy = self._location._y - before_y
+        if dx == 0 and dy == 0:
+            return
+        self._vertex_offset[0] += dx
+        self._vertex_offset[1] += dy
+        self._invalidate_render()
+        self._sync_pen()
 
-        # for vertice in self._vertices:
-        #     vertice.move(*args, **kwargs)
+    @_overload
+    def moveto(self, x: float, y: float) -> None: ...
 
-        # self._location.move(*args, **kwargs)
-        # self.update()
+    @_overload
+    def moveto(self, location: Location) -> None: ...
+
+    @_overload
+    def moveto(self, xy: Tuple[float, float]) -> None: ...
+
+    @_overload
+    def moveto(self, *, x: float = ..., y: float = ...) -> None: ...
 
     def moveto(self, *args, **kwargs):
         """
@@ -2370,528 +1704,34 @@ class CustomPolygon(CustomRenderable):
         :return: None
         """
 
+        before_x = self._location._x
+        before_y = self._location._y
         self._location.moveto(*args, **kwargs)
 
-        new_location = self._screen.canvas_location(self._location.x(), self._location.y())
-        self._screen._canvas.moveto(self._ref, new_location.x(), new_location.y())
+        # Relative canvas move by the delta (see move() for why not moveto()).
+        dx = self._location._x - before_x
+        dy = self._location._y - before_y
+        if dx == 0 and dy == 0:
+            return
+        self._vertex_offset[0] += dx
+        self._vertex_offset[1] += dy
+        self._invalidate_render()
+        self._sync_pen()
 
     def width(self, width: float = None) -> float:
         """
         Get the width of the CustomPolygon
 
-        :param width: Unsupported.
+        :param width: the new width to scale to in pixels, if any
         :return: the width of the object
         """
 
         if width is not None:
             verify(width, (float, int))
-            # self._width = width
-            print(f'updating coords')
-            self._update_coords(width=width)
 
-            # self.update()
-            # raise UnsupportedError('Modifying the width/height of CustomPolygons is not currently possible')
+            if self._width == width:
+                return width
 
-        return self._width
-
-    def height(self, height: float = None) -> float:
-        """
-        Get the height of the Polygon
-
-        :param height: Unsupported.
-        :return: the height of the object
-        """
-
-        if height is not None:
-            verify(height, (float, int))
-            # self._height = height
-            self._update_coords(height=height)
-
-            # self.update()
-            # raise UnsupportedError('Modifying the width/height of CustomPolygons is not currently possible')
-
-        return self._height
-
-    def rotate(self, angle_diff: float = 0) -> None:
-        verify(angle_diff, (float, int))
-
-        self._angle += angle_diff
-
-        if self._angle >= 360:
-            self._angle = self._angle % 360
-
-        self._update_coords()
-
-    def rotation(self, angle: float = None) -> float:
-        if angle is not None:
-            verify(angle, (float, int))
-            self._angle = angle
-            self._update_coords()
-
-        return self._angle
-
-    def center(self, *args, **kwargs) -> Location:
-        """
-        Returns the location of the center
-
-        :param move_to: if defined, Move the center to a new Location (Easily center objects!)
-        :param x: if defined, move the center x-coordinate to the specified value
-        :param y: if defined, move the center y-coordinate to the specified value
-        :return: Location object representing centroid of CustomRenderable
-        """
-
-        if len(args) == 0 and len(kwargs) == 0:
-            return self._center()
-
-        location = Location(self._center())
-        if len(args) != 0:
-            if type(args[0]) is Location or type(args[0]) is tuple:
-                location.moveto(args[0])
-            elif type(args[0]) == float or type(args[0]) is int:
-                if len(args) != 2:
-                    raise InvalidArgumentError(".center() requires both x and y passed unless using keywords.")
-                elif type(args[1]) is not float and type(args[1]) is not int:
-                    raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
-
-                location.moveto(args[0], args[1])
-            else:
-                raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
-
-        if len(kwargs) != 0:
-            if 'move_to' in kwargs:
-                if type(kwargs['move_to']) is Location or type(kwargs['move_to']) is tuple:
-                    location.moveto(kwargs['move_to'])
-                else:
-                    raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
-
-            if 'x' in kwargs:
-                if type(kwargs['x']) is float or type(kwargs['x']) is int:
-                    location.x(kwargs['x'])
-                else:
-                    raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
-            if 'y' in kwargs:
-                if type(kwargs['y']) is float or type(kwargs['y']) is int:
-                    location.y(kwargs['y'])
-                else:
-                    raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
-
-        return self._center(location)
-
-    def _center(self, moveto: Location = None, centroid = True) -> Location:
-
-        if not centroid:
-            if moveto is not None:
-                verify(moveto, Location)
-                self.move(moveto.x() - self._location.x(), moveto.y() - self._location.y())
-
-            return Location(self._location.x() + self._width / 2, self._location.y() + self._height / 2)
-
-        # We are going to create a centroid, so we can rotate the points around a realistic center
-        # Sorry for those of you that get weird rotations..
-        x_list = []
-        y_list = []
-        for vertex in self._vertices:
-            x_list.append(vertex.x())
-            y_list.append(vertex.y())
-
-        # Create a simple centroid (not full centroid)
-        centroid_x = sum(x_list) / len(y_list)
-        centroid_y = sum(y_list) / len(x_list)
-
-        diff_x = 0
-        diff_y = 0
-
-        if moveto is not None:
-            verify(moveto, Location)
-            diff_x = moveto.x() - centroid_x
-            diff_y = moveto.y() - centroid_y
-            self.move(diff_x, diff_y)
-
-        return Location(centroid_x + diff_x, centroid_y + diff_y)
-
-    def vertices(self) -> list:
-        self._current_vertices = self._get_ref_vertices()  # update vertices during a non-intensive call, typically
-        return self._current_vertices
-
-    def clone(self):
-        """
-        Clone this CustomPolygon!
-
-        :return: a CustomPolygon
-        """
-        return CustomPolygon(self._screen, self._vertices, self._color, self._border, self._fill, self._angle,
-                             self._visible)
-
-    def transform(self, transform: tuple = None) -> tuple:
-        if transform is not None:
-            raise UnsupportedError('Setting Renderable#transform() is not supported for CustomPolygon!')
-
-        return self.width(), self.height(), self.rotation()
-
-    def _rotate(self, angle: float) -> list:
-        # We have to update here since we cannot remember previous rotations (update method call won't cut it)!
-        vertices = self._current_vertices
-
-        # First get some values that we are going to use later
-        theta = math.radians(angle)
-        cosine = math.cos(theta)
-        sine = math.sin(theta)
-
-        centroid_x = self.center().x()
-        centroid_y = self.center().y()
-
-        new_vertices = []
-        for vertex in vertices:
-            # We have to create these separately because they're ironically used in each other's calculations xD
-            old_x = vertex.x() - centroid_x
-            old_y = vertex.y() - centroid_y
-
-            new_x = (old_x * cosine - old_y * sine) + centroid_x
-            new_y = (old_x * sine + old_y * cosine) + centroid_y
-            new_vertices.append(Location(new_x, new_y))
-
-        return new_vertices
-
-    def _get_ref_vertices(self) -> list:
-        new_vertices = []
-        tk_coords = self._screen._canvas.coords(self._ref)
-        print(len(tk_coords), tk_coords)
-        last = None
-
-        for j in range(0, len(tk_coords), 2):
-            x = tk_coords[j]
-            y = tk_coords[j + 1]
-            new_vertices.append(Location(x + self._screen.width() / 2, y + self._screen.height() / 2))
-        return new_vertices
-
-    def _update_coords(self, width: float = None, height: float = None):
-        width = width if width is not None else self._width
-        height = height if height is not None else self._height
-
-        cx = self.x() + (self._width / 2)
-        cy = self.y() + (self._height / 2)
-
-        # calculate the scaling factor
-        # scale_factor = (self._width / width, self._height / height)
-        scale_factor = (width / self._width, height / self._height)
-
-        # self._current_vertices = self._vertices.copy()
-        self._current_vertices = self._get_ref_vertices()
-        for vertex in self._current_vertices:
-            vertex.moveto(scale_factor[0] * (vertex.x() - cx) + cx, scale_factor[1] * (vertex.y() - cy) + cy)
-            vertex.move(dx=(self._width - width) / 2)
-            vertex.move(dy=(self._height - height) / 2)
-
-        self._width = width
-        self._height = height
-
-        self._current_vertices = self._rotate(self._angle)
-
-        tk_vertices = []  # we need to convert to tk's coordinate system.
-        for vertex in self._current_vertices:
-            tk_vertices.append(vertex.x() - (self._screen.width() / 2))
-            tk_vertices.append((vertex.y() - (self._screen.height() / 2)))
-
-        print('new coords', self._current_vertices)
-        self._screen._canvas.coords(self._ref, tk_vertices)
-
-    def update(self):
-        self._check()
-
-        old_ref = self._ref
-
-        xmin = self._vertices[0][0]
-        xmax = self._vertices[0][0]
-        ymin = self._vertices[0][1]
-        ymax = self._vertices[0][1]
-
-        for vertex in self._vertices:
-            if vertex.x() < xmin:
-                xmin = vertex.x()
-            if vertex.x() > xmax:
-                xmax = vertex.x()
-
-            if vertex.y() < ymin:
-                ymin = vertex.y()
-            if vertex.y() > ymax:
-                ymax = vertex.y()
-
-        self._num_sides = len(self._vertices)
-        self._location = Location(xmin, ymin)
-
-        width = xmax - xmin
-        height = ymax - ymin
-
-        cx = xmin + (width / 2)
-        cy = ymin + (height / 2)
-
-        # calculate the scaling factor
-        scale_factor = (self._width / width, self._height / height)
-
-        self._current_vertices = self._vertices.copy()
-        for vertex in self._current_vertices:
-            vertex.moveto(scale_factor[0] * (vertex.x() - cx) + cx, scale_factor[1] * (vertex.y() - cy) + cy)
-            vertex.move(dx=(self._width - width) / 2)
-            vertex.move(dy=(self._height - height) / 2)
-
-        self._current_vertices = self._rotate(self._angle)
-
-        tk_vertices = []  # we need to convert to tk's coordinate system.
-        for vertex in self._current_vertices:
-            tk_vertices.append((vertex.x() - (self._screen.width() / 2),
-                                (vertex.y() - (self._screen.height() / 2))))
-
-        color_state = self._color if self._fill else Color.NONE
-
-        state = tk.NORMAL if self._visible else tk.HIDDEN
-
-        self._ref = self._screen._screen.cv.create_polygon(
-            tk_vertices,
-            fill=self._screen._colorstr(color_state),
-            outline=self._screen._screen._colorstr(self._border.__value__()),
-            width=self._border_width,
-            state=state
-        )
-
-        self._screen._screen.cv.tag_lower(self._ref, old_ref)
-        self._screen._screen.cv.delete(old_ref)
-
-
-class Rectangle(Renderable):
-    # Full constructor for cloning
-    @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, int, bool)
-    def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._vertices = [Location(x, y), Location(x + width, y), Location(x + width, y + height),
-                          Location(x, y + height)]
-        # self._shape = ((10, -10), (10, 10), (-10, 10), (-10, -10))
-        self._shape = ((-10, 10), (10, 10), (10, -10), (-10, -10))
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
-
-    @overload(Screen, (int, float), (int, float), (int, float), (int, float))
-    def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._vertices = [Location(x, y), Location(x + width, y), Location(x + width, y + height), Location(x, y + height)]
-        self._shape = ((-10, 10), (10, 10), (10, -10), (-10, -10))
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
-
-    @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color)
-    def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._vertices = [Location(x, y), Location(x + width, y), Location(x + width, y + height), Location(x, y + height)]
-        self._shape = ((-10, 10), (10, 10), (10, -10), (-10, -10))
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
-
-    @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color)
-    def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._vertices = [Location(x, y), Location(x + width, y), Location(x + width, y + height), Location(x, y + height)]
-        self._shape = ((-10, 10), (10, 10), (10, -10), (-10, -10))
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
-
-    @overload(Screen, Location, (int, float), (int, float))
-    def __init__(self, screen: Screen, location: Location, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        x = location.x()
-        y = location.y()
-
-        self._vertices = [Location(x, y), Location(x + width, y), Location(x + width, y + height),
-                          Location(x, y + height)]
-        self._shape = ((-10, 10), (10, 10), (10, -10), (-10, -10))
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
-
-    @overload(Screen, Location, (int, float), (int, float), Color)
-    def __init__(self, screen: Screen, location: Location, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        x = location.x()
-        y = location.y()
-
-
-        self._vertices = [Location(x, y), Location(x + width, y), Location(x + width, y + height),
-                          Location(x, y + height)]
-        self._shape = ((-10, 10), (10, 10), (10, -10), (-10, -10))
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
-
-    @overload(Screen, Location, (int, float), (int, float), Color, Color)
-    def __init__(self, screen: Screen, location: Location, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        x = location.x()
-        y = location.y()
-
-        self._vertices = [Location(x, y), Location(x + width, y), Location(x + width, y + height),
-                          Location(x, y + height)]
-        self._shape = ((-10, 10), (10, 10), (10, -10), (-10, -10))
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
-
-
-class Oval(Renderable):
-    _default = ((10, 0), (9.51, 3.09), (8.09, 5.88),
-                (5.88, 8.09), (3.09, 9.51), (0, 10), (-3.09, 9.51),
-                (-5.88, 8.09), (-8.09, 5.88), (-9.51, 3.09), (-10, 0),
-                (-9.51, -3.09), (-8.09, -5.88), (-5.88, -8.09),
-                (-3.09, -9.51), (-0.00, -10.00), (3.09, -9.51),
-                (5.88, -8.09), (8.09, -5.88), (9.51, -3.09))
-
-    # Full constructor for cloning
-    @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, int, bool)
-    def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._width = width
-        self._height = height
-
-        self._wedges = PIXEL_RATIO
-
-        vertices = self._convert_vertices()
-        self._shape = vertices
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
-
-    @overload(Screen, (int, float), (int, float), (int, float), (int, float))
-    def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._width = width
-        self._height = height
-
-        self._wedges = PIXEL_RATIO
-
-        vertices = self._convert_vertices()
-        self._shape = vertices
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
-
-    @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color)
-    def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._width = width
-        self._height = height
-
-        self._wedges = PIXEL_RATIO
-
-        vertices = self._convert_vertices()
-        self._shape = vertices
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
-
-    @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color)
-    def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._width = width
-        self._height = height
-
-        self._wedges = PIXEL_RATIO
-
-        vertices = self._convert_vertices()
-        self._shape = vertices
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
-
-    @overload(Screen, Location, (int, float), (int, float))
-    def __init__(self, screen: Screen, location: Location, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        x = location.x()
-        y = location.y()
-
-        self._width = width
-        self._height = height
-
-        self._wedges = PIXEL_RATIO
-
-        vertices = self._convert_vertices()
-        self._shape = vertices
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
-
-    @overload(Screen, Location, (int, float), (int, float), Color)
-    def __init__(self, screen: Screen, location: Location, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        x = location.x()
-        y = location.y()
-
-        self._width = width
-        self._height = height
-
-        self._wedges = PIXEL_RATIO
-
-        vertices = self._convert_vertices()
-        self._shape = vertices
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
-
-    @overload(Screen, Location, (int, float), (int, float), Color, Color)
-    def __init__(self, screen: Screen, location: Location, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        x = location.x()
-        y = location.y()
-
-        self._width = width
-        self._height = height
-
-        self._wedges = PIXEL_RATIO
-
-        vertices = self._convert_vertices()
-        self._shape = vertices
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
-
-    def width(self, width: float = None) -> float:
-        """
-        Get or set the width of the object.
-
-        :param width: the width to set to in pixels, if any
-        :return: the width of the object
-        """
-
-        if width is not None:
-            verify(width, (float, int))
             self._width = width
             self._update_coords()
 
@@ -2899,38 +1739,313 @@ class Oval(Renderable):
 
     def height(self, height: float = None) -> float:
         """
-        Get or set the height of the object.
+        Get the height of the Polygon
 
-        :param height: the width to set to in pixels, if any
+        :param height: The new height to scale to in px.
         :return: the height of the object
         """
 
         if height is not None:
             verify(height, (float, int))
+
+            if self._height == height:
+                return height
+
             self._height = height
             self._update_coords()
 
         return self._height
 
+    def rotate(self, angle_diff: float = 0) -> None:
+        verify(angle_diff, (float, int))
+
+        if angle_diff == 0:
+            return
+
+        self._angle = (self._angle + angle_diff) % 360
+        self._update_coords()
+
+    def rotation(self, angle: float = None) -> float:
+        """
+        Gets or sets the rotation of the CustomPolygon.
+
+        :param angle: the angle to rotate the polygon to
+        :return: the angle that was set
+        """
+
+        if angle is not None:
+            verify(angle, (float, int))
+
+            if angle % 360 == self._angle % 360:
+                return self._angle % 360
+
+            self._angle = angle
+            self._update_coords()
+
+        return self._angle % 360
+
+    def _center(self, move_to: Location = None, centroid: bool = False) -> Location:
+        if not centroid:
+            center = Location(
+                self._location.x() + self._width / 2,
+                self._location.y() + self._height / 2,
+            )
+
+            if move_to is not None:
+                verify(move_to, Location)
+                self.move(move_to.x() - center.x(), move_to.y() - center.y())
+                center.moveto(move_to)
+
+            return center
+
+        # Use the arithmetic mean of the vertices so this agrees with the
+        # centroid=True contract on Renderable, rather than an area centroid.
+        x_list = []
+        y_list = []
+        for vertex in self.vertices():
+            x_list.append(vertex.x())
+            y_list.append(vertex.y())
+
+        centroid_x = sum(x_list) / len(y_list)
+        centroid_y = sum(y_list) / len(x_list)
+
+        center = Location(centroid_x, centroid_y)
+
+        if move_to is not None:
+            verify(move_to, Location)
+            self.move(move_to.x() - center.x(), move_to.y() - center.y())
+            center.moveto(move_to)
+
+        return center
+
+    def _flush_vertices(self) -> None:
+        # Fold any pending translation into the cached vertices. Called by every
+        # path that reads live geometry, so a run of moves collapses into a
+        # single O(n) pass here instead of one pass per move.
+        dx, dy = self._vertex_offset
+        if dx or dy:
+            for vertex in self._current_vertices:
+                vertex._x += dx
+                vertex._y += dy
+            self._vertex_offset[0] = 0.0
+            self._vertex_offset[1] = 0.0
+
+    def vertices(self) -> list:
+        # Collision loops (contains/overlaps) call this repeatedly. Moves only
+        # accumulate an offset; we apply it here, once, then reuse the cached
+        # list until the object moves again.
+        self._flush_vertices()
+        return self._current_vertices
+
+    def clone(self) -> 'CustomPolygon':
+        """
+        Clone this CustomPolygon!
+
+        :return: a CustomPolygon
+        """
+
+        poly = CustomPolygon(self._screen, self._vertices, self._color, self._border, self._fill, 0,
+                             self._visible)
+        poly.transform(self.transform())
+        poly.moveto(self.location())
+        poly.border_width(self.border_width())
+
+        return poly
+
+    def _rotation_center(self):
+        """The scaled vertex mean is the pivot used to rebuild this polygon."""
+        return Location._raw(self._location._x + self._pivot_x * self._width,
+                             self._location._y + self._pivot_y * self._height)
+
+    def _update_coords(self):
+        """Rebuild the live geometry from the immutable base vertices and transform."""
+        self._check()
+
+        # _location already includes every lazy translation.
+        self._vertex_offset[0] = 0.0
+        self._vertex_offset[1] = 0.0
+
+        scale_factor = (
+            self._width / self._base_width if self._base_width != 0 else 0,
+            self._height / self._base_height if self._base_height != 0 else 0,
+        )
+
+        centroid_x, centroid_y = self._rotation_center()
+
+        theta = math.radians(self._angle)
+        cosine = math.cos(theta)
+        sine = math.sin(theta)
+
+        rotated = self._angle % 360 != 0
+
+        for index, vertex in enumerate(self._vertices):
+            old_x = self._location.x() + (
+                vertex.x() - self._base_location.x()
+            ) * scale_factor[0]
+            old_y = self._location.y() + (
+                vertex.y() - self._base_location.y()
+            ) * scale_factor[1]
+
+            if rotated:
+                relative_x = old_x - centroid_x
+                relative_y = old_y - centroid_y
+                new_x = relative_x * cosine - relative_y * sine + centroid_x
+                new_y = relative_x * sine + relative_y * cosine + centroid_y
+            else:
+                new_x = old_x
+                new_y = old_y
+
+            current_vertex = self._current_vertices[index]
+            current_vertex._x = new_x
+            current_vertex._y = new_y
+
+        self._invalidate_render()
+
+    def update(self):
+        self._check()
+        self._update_coords()
+
+
+class Rectangle(Renderable):
+    """Draw a rectangle from an anchor and a signed width and height."""
+
+    # Two constructor forms: (x, y) and (location). The dispatcher honors
+    # default arguments, so each full signature also covers every shorter call
+    # that omits trailing optional args (color, border, fill, rotation, visible).
+    if TYPE_CHECKING:
+        @_overload
+        def __init__(self, screen: Screen, x: float, y: float, width: float, height: float, color: Color = ..., border: Optional[Color] = ..., fill: bool = ..., rotation: float = ..., visible: bool = ...) -> None: ...
+
+        @_overload
+        def __init__(self, screen: Screen, location: Location, width: float, height: float, color: Color = ..., border: Optional[Color] = ..., fill: bool = ..., rotation: float = ..., visible: bool = ...) -> None: ...
+
+        def __init__(self, *args, **kwargs) -> None: ...
+
+    else:
+        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, (int, float), bool)
+        def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
+                     color: Color = Color('black'),
+                     border: Color = None,
+                     fill: bool = True,
+                     rotation: float = 0,
+                     visible: bool = True):
+            self._vertices = [Location(x, y), Location(x + width, y), Location(x + width, y + height),
+                              Location(x, y + height)]
+            self._shape = ((-10, 10), (10, 10), (10, -10), (-10, -10))
+            super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
+
+        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, (int, float), bool)
+        def __init__(self, screen: Screen, location: Location, width: float, height: float,
+                     color: Color = Color('black'),
+                     border: Color = None,
+                     fill: bool = True,
+                     rotation: float = 0,
+                     visible: bool = True):
+            x = location.x()
+            y = location.y()
+
+            self._vertices = [Location(x, y), Location(x + width, y), Location(x + width, y + height),
+                              Location(x, y + height)]
+            self._shape = ((-10, 10), (10, 10), (10, -10), (-10, -10))
+            super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
+
+
+class Oval(Renderable):
+    """Draw an oval inside a bounding rectangle. Use equal dimensions for a circle."""
+
+    # Only the 20 possible automatic counts (20, 24, ..., 96) are cached.
+    # Per-object vertices are built from these immutable normalized points.
+    _automatic_outlines = {}
+
+    # Two constructor forms: (x, y) and (location). The dispatcher honors
+    # default arguments, so each full signature also covers every shorter call.
+    if TYPE_CHECKING:
+        @_overload
+        def __init__(self, screen: Screen, x: float, y: float, width: float, height: float, color: Color = ..., border: Optional[Color] = ..., fill: bool = ..., rotation: float = ..., visible: bool = ...) -> None: ...
+
+        @_overload
+        def __init__(self, screen: Screen, location: Location, width: float, height: float, color: Color = ..., border: Optional[Color] = ..., fill: bool = ..., rotation: float = ..., visible: bool = ...) -> None: ...
+
+        def __init__(self, *args, **kwargs) -> None: ...
+
+    else:
+        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, (int, float), bool)
+        def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
+                     color: Color = Color('black'),
+                     border: Color = None,
+                     fill: bool = True,
+                     rotation: float = 0,
+                     visible: bool = True):
+            super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
+
+        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, (int, float), bool)
+        def __init__(self, screen: Screen, location: Location, width: float, height: float,
+                     color: Color = Color('black'),
+                     border: Color = None,
+                     fill: bool = True,
+                     rotation: float = 0,
+                     visible: bool = True):
+            x = location.x()
+            y = location.y()
+
+            super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
+
+    def _setup(self):
+        self._custom_wedges = False
+        self._shape = self._automatic_outline()
+        super()._setup()
+
+    def _automatic_outline(self):
+        # Square-root growth keeps the maximum chord error roughly constant.
+        # Round up per quadrant so every axis endpoint is a vertex.
+        diameter = max(abs(self._width), abs(self._height))
+        count = 20 if diameter <= 300 else min(96, 4 * math.ceil(5 * math.sqrt(diameter / 300)))
+        if count not in self._automatic_outlines:
+            self._automatic_outlines[count] = self._generate_vertices(
+                _NORMALIZED_SHAPE_SIZE / 2, wedges=count
+            )
+        return self._automatic_outlines[count]
+
+    def _update_coords(self):
+        if not self._custom_wedges:
+            self._shape = self._automatic_outline()
+        super()._update_coords()
+
     def wedges(self, wedges: int = None) -> int:
-        verify(wedges, int)
-        if wedges < 20:
-            raise InvalidArgumentError('Ovals can be at least 20 wedges. If you need less, '
-                                       'just multiply your desired amount by 2 until it is above 20!')
+        """Get the number of oval segments or set it to an integer of at least 20.
 
+        Automatic counts range from 20 to 96 and follow the longer absolute
+        dimension as the oval is resized. Setting a count draws a polygon
+        with exactly that many edges, even above 96 or after resizing.
+        """
         if wedges is not None:
-            self._shape = self._generate_vertices(PIXEL_RATIO / 2, wedges=wedges)
-            self._wedges = wedges
-            self.update()
+            verify(wedges, int)
+            if wedges < 20:
+                raise InvalidArgumentError('Oval(): wedges must be at least 20.')
+            self._shape = self._generate_vertices(_NORMALIZED_SHAPE_SIZE / 2, wedges=wedges)
+            self._custom_wedges = True
+            self._bounds_sig = None
+            self._update_coords()
 
-        return self._wedges
+        return len(self._shape)
+
+    def clone(self) -> 'Oval':
+        """Copy the current outline, including the original or custom wedge count."""
+        clone = super().clone()
+        if self._custom_wedges:
+            clone._shape = self._shape
+            clone._custom_wedges = True
+            clone._update_coords()
+        return clone
 
     def slices(self) -> list:
         """
-        Gets the slices of the Oval based on wedges. Note that this generates slices that are not tied to the oval,
-        these are simply slices of the oval based on its wedges. You can use them how you see fit.
+        Return a list of triangular ``CustomPolygon`` slices for the Oval.
 
-        :return: a tuple (immutable list) of CustomPolygons
+        The returned polygons are independent objects generated from the
+        current wedges; they are not kept in sync with the Oval.
+
+        :return: a list of CustomPolygons
         """
 
         return self._generate_slices()
@@ -2949,817 +2064,279 @@ class Oval(Renderable):
             slices.append(slc)
         return slices
 
-    def _convert_vertices(self):
-        radius = ((self._width + self._height) / 2) / 2
-        angle = 18 if radius <= 150 else (radius * 9) / 300
-        shape_vertices = self._generate_vertices(PIXEL_RATIO / 2, angle)
-
-        return shape_vertices
+    def _render_node(self):
+        return EllipseNode(
+            self._render_id,
+            (self.x() + self._width / 2, self.y() + self._height / 2),
+            self._width / 2,
+            self._height / 2,
+            self._angle,
+            tuple((vertex.x(), vertex.y()) for vertex in self.vertices()),
+            self._custom_wedges,
+            self._render_color(self._color) if self._fill else None,
+            self._render_color(self._border),
+            self._border_width,
+            self._visible,
+        )
 
     @staticmethod
     def _generate_vertices(radius, angle: float = 18, wedges: int = None):
-        relative_vertices = []
-
         if wedges is not None:
-            angle = 360 / wedges
-
-        for x in range(0, 360, int(angle)):
-            radians = math.radians(x)
-            x = radius * math.cos(radians)
-            y = radius * math.sin(radians)
-            relative_vertices.append((x, y))
-
-        return relative_vertices
+            angles = (math.tau * i / wedges for i in range(wedges))
+        else:
+            angles = (math.radians(i) for i in range(0, 360, int(angle)))
+        return tuple((radius * math.cos(a), radius * math.sin(a)) for a in angles)
 
 
 class Triangle(Renderable):
-    # Full constructor for cloning
-    @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, int, bool)
-    def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._shape = ((10, -10), (0, 10), (-10, -10))
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
+    """Draw a triangle inside the rectangle defined by its position, width, and height."""
 
-    @overload(Screen, (int, float), (int, float), (int, float), (int, float))
-    def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._shape = ((10, -10), (0, 10), (-10, -10))
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
+    # Two constructor forms: (x, y) and (location). The dispatcher honors
+    # default arguments, so each full signature also covers every shorter call.
+    if TYPE_CHECKING:
+        @_overload
+        def __init__(self, screen: Screen, x: float, y: float, width: float, height: float, color: Color = ..., border: Optional[Color] = ..., fill: bool = ..., rotation: float = ..., visible: bool = ...) -> None: ...
 
-    @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color)
-    def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._shape = ((10, -10), (0, 10), (-10, -10))
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
+        @_overload
+        def __init__(self, screen: Screen, location: Location, width: float, height: float, color: Color = ..., border: Optional[Color] = ..., fill: bool = ..., rotation: float = ..., visible: bool = ...) -> None: ...
 
-    @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color)
-    def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._shape = ((10, -10), (0, 10), (-10, -10))
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
+        def __init__(self, *args, **kwargs) -> None: ...
 
-    @overload(Screen, Location, (int, float), (int, float))
-    def __init__(self, screen: Screen, location: Location, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        x = location.x()
-        y = location.y()
+    else:
+        @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, (int, float), bool)
+        def __init__(self, screen: Screen, x: float, y: float, width: float, height: float,
+                     color: Color = Color('black'),
+                     border: Color = None,
+                     fill: bool = True,
+                     rotation: float = 0,
+                     visible: bool = True):
+            self._shape = ((10, -10), (0, 10), (-10, -10))
+            super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
-        self._shape = ((10, -10), (0, 10), (-10, -10))
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
+        @overload(Screen, Location, (int, float), (int, float), Color, Color, bool, (int, float), bool)
+        def __init__(self, screen: Screen, location: Location, width: float, height: float,
+                     color: Color = Color('black'),
+                     border: Color = None,
+                     fill: bool = True,
+                     rotation: float = 0,
+                     visible: bool = True):
+            x = location.x()
+            y = location.y()
 
-    @overload(Screen, Location, (int, float), (int, float), Color)
-    def __init__(self, screen: Screen, location: Location, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        x = location.x()
-        y = location.y()
-
-        self._shape = ((10, -10), (0, 10), (-10, -10))
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
-
-    @overload(Screen, Location, (int, float), (int, float), Color, Color)
-    def __init__(self, screen: Screen, location: Location, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        x = location.x()
-        y = location.y()
-
-        self._shape = ((10, -10), (0, 10), (-10, -10))
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
+            self._shape = ((10, -10), (0, 10), (-10, -10))
+            super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
 
 class Polygon(Renderable):
-    # Full constructor for cloning
-    @overload(Screen, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, int, bool)
-    def __init__(self, screen: Screen, num_sides: int, x: float, y: float, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._num_sides = num_sides
-        radius = PIXEL_RATIO / 2
-        shape_points = []
-        for i in range(num_sides):
-            shape_points.append((radius * math.sin(2 * math.pi / num_sides * i),
-                                 radius * math.cos(2 * math.pi / num_sides * i)))
-        self._shape = shape_points
+    """Draw a polygon with at least three sides, scaled to the requested dimensions."""
 
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
+    _num_sides: int
+    _shape: tuple
 
-    @overload(Screen, int, (int, float), (int, float), (int, float), (int, float))
-    def __init__(self, screen: Screen, num_sides: int, x: float, y: float, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._num_sides = num_sides
-        radius = PIXEL_RATIO / 2
-        shape_points = []
-        for i in range(num_sides):
-            shape_points.append((radius * math.sin(2 * math.pi / num_sides * i),
-                                 radius * math.cos(2 * math.pi / num_sides * i)))
-        self._shape = shape_points
+    # Two constructor forms: (num_sides, x, y) and (num_sides, location). The
+    # dispatcher honors default arguments, so each full signature also covers
+    # every shorter call.
+    if TYPE_CHECKING:
+        @_overload
+        def __init__(self, screen: Screen, num_sides: int, x: float, y: float, width: float, height: float, color: Color = ..., border: Optional[Color] = ..., fill: bool = ..., rotation: float = ..., visible: bool = ...) -> None: ...
 
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
+        @_overload
+        def __init__(self, screen: Screen, num_sides: int, location: Location, width: float, height: float, color: Color = ..., border: Optional[Color] = ..., fill: bool = ..., rotation: float = ..., visible: bool = ...) -> None: ...
 
-    @overload(Screen, int, (int, float), (int, float), (int, float), (int, float), Color)
-    def __init__(self, screen: Screen, num_sides: int, x: float, y: float, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._num_sides = num_sides
-        radius = PIXEL_RATIO / 2
-        shape_points = []
-        for i in range(num_sides):
-            shape_points.append((radius * math.sin(2 * math.pi / num_sides * i),
-                                 radius * math.cos(2 * math.pi / num_sides * i)))
-        self._shape = shape_points
+        def __init__(self, *args, **kwargs) -> None: ...
 
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
+    else:
+        @overload(Screen, int, (int, float), (int, float), (int, float), (int, float), Color, Color, bool, (int, float), bool)
+        def __init__(self, screen: Screen, num_sides: int, x: float, y: float, width: float, height: float,
+                     color: Color = Color('black'),
+                     border: Color = None,
+                     fill: bool = True,
+                     rotation: float = 0,
+                     visible: bool = True):
+            if num_sides < 3:
+                raise InvalidArgumentError('Polygon(): num_sides must be at least 3.')
 
-    @overload(Screen, int, (int, float), (int, float), (int, float), (int, float), Color, Color)
-    def __init__(self, screen: Screen, num_sides: int, x: float, y: float, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._num_sides = num_sides
-        radius = PIXEL_RATIO / 2
-        shape_points = []
-        for i in range(num_sides):
-            shape_points.append((radius * math.sin(2 * math.pi / num_sides * i),
-                                 radius * math.cos(2 * math.pi / num_sides * i)))
-        self._shape = shape_points
+            self._num_sides = num_sides
+            radius = _NORMALIZED_SHAPE_SIZE / 2
+            shape_points = []
+            for i in range(num_sides):
+                shape_points.append((radius * math.sin(2 * math.pi / num_sides * i),
+                                     radius * math.cos(2 * math.pi / num_sides * i)))
+            self._shape = shape_points
 
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
+            super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
-    @overload(Screen, int, Location, (int, float), (int, float))
-    def __init__(self, screen: Screen, num_sides: int, location: Location, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        x = location.x()
-        y = location.y()
+        @overload(Screen, int, Location, (int, float), (int, float), Color, Color, bool, (int, float), bool)
+        def __init__(self, screen: Screen, num_sides: int, location: Location, width: float, height: float,
+                     color: Color = Color('black'),
+                     border: Color = None,
+                     fill: bool = True,
+                     rotation: float = 0,
+                     visible: bool = True):
+            if num_sides < 3:
+                raise InvalidArgumentError('Polygon(): num_sides must be at least 3.')
 
-        self._num_sides = num_sides
-        radius = PIXEL_RATIO / 2
-        shape_points = []
-        for i in range(num_sides):
-            shape_points.append((radius * math.sin(2 * math.pi / num_sides * i),
-                                 radius * math.cos(2 * math.pi / num_sides * i)))
-        self._shape = shape_points
+            x = location.x()
+            y = location.y()
 
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
+            self._num_sides = num_sides
+            radius = _NORMALIZED_SHAPE_SIZE / 2
+            shape_points = []
+            for i in range(num_sides):
+                shape_points.append((radius * math.sin(2 * math.pi / num_sides * i),
+                                     radius * math.cos(2 * math.pi / num_sides * i)))
+            self._shape = shape_points
 
-    @overload(Screen, int, Location, (int, float), (int, float), Color)
-    def __init__(self, screen: Screen, num_sides: int, location: Location, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        x = location.x()
-        y = location.y()
+            super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
 
-        self._num_sides = num_sides
-        radius = PIXEL_RATIO / 2
-        shape_points = []
-        for i in range(num_sides):
-            shape_points.append((radius * math.sin(2 * math.pi / num_sides * i),
-                                 radius * math.cos(2 * math.pi / num_sides * i)))
-        self._shape = shape_points
-
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
-
-    @overload(Screen, int, Location, (int, float), (int, float), Color, Color)
-    def __init__(self, screen: Screen, num_sides: int, location: Location, width: float, height: float,
-                 color: Color = Color('black'),
-                 border: Color = None,
-                 fill: bool = True,
-                 rotation: float = 0,
-                 visible: bool = True):
-        x = location.x()
-        y = location.y()
-
-        self._num_sides = num_sides
-        radius = PIXEL_RATIO / 2
-        shape_points = []
-        for i in range(num_sides):
-            shape_points.append((radius * math.sin(2 * math.pi / num_sides * i),
-                                 radius * math.cos(2 * math.pi / num_sides * i)))
-        self._shape = shape_points
-
-        super().__init__(screen, x, y, width, height, color, border, fill, rotation, visible)
+    def _polygon_vertices(self):
+        # Preserve the original apothem-based sizing on every transform.
+        half_angle = math.pi / self._num_sides
+        true_height = _NORMALIZED_SHAPE_SIZE * half_angle / math.tan(half_angle)
+        scale_x = self._width / _NORMALIZED_SHAPE_SIZE
+        scale_y = self._height / true_height
+        cx = self.x() + self._width / 2
+        cy = self.y() + self._height / 2 + (_NORMALIZED_SHAPE_SIZE - true_height)
+        vertices = [Location._raw(cx + x * scale_x, cy - y * scale_y)
+                    for x, y in self._shape]
+        return self._rotate(vertices, self._angle) if self._angle % 360 else vertices
 
     def _setup(self):
-        if not hasattr(self, '_shape'):
-            raise AttributeError('An error occured while initializing a Renderable: '
-                                 'Is _shape set? (Advanced Users Only)')
+        self._vertices = self._polygon_vertices()
+        self._register_render()
 
-        shape = self._shape  # List of normal vertices.
+    def _update_coords(self):
+        self._vertices = self._polygon_vertices()
+        self._invalidate_render()
 
-        a = math.pi * 2 / self._num_sides * (PIXEL_RATIO / 2)
-        n = self._num_sides
+    def clone(self) -> 'Polygon':
+        """
+        Clone this Polygon!
 
-        # Degree converted to radians
-        apothem = a / (2 * math.tan((180 / n) *
-                                    math.pi / 180))
-
-        true_width = PIXEL_RATIO
-        true_height = apothem * 2
-
-        width = self._width
-        height = self._height
-
-        scale_factor = (width / true_width, height / true_height)
-
-        cx = 0
-        cy = 0
-
-        vertices = [Location(vertex[0], vertex[1]) for vertex in shape]
-
-        for vertex in vertices:
-            vertex.moveto(scale_factor[0] * (vertex.x() - cx) + cx, -scale_factor[1] * (vertex.y() - cy) + cy)
-
-            vertex.move(self.x() + width / 2, self.y() + height / 2)
-            vertex.move(dy=PIXEL_RATIO - true_height)
-
-        self._vertices = vertices
-
-        self._vertices = self._rotate(self._vertices, self._angle)
-
-        tk_vertices = []  # we need to convert to tk's coordinate system.
-        for vertex in self._vertices:
-            tk_vertices.append((vertex.x() - (self._screen.width() / 2),
-                                (vertex.y() - (self._screen.height() / 2))))
-
-        state = tk.NORMAL if self._visible else tk.HIDDEN
-
-        # noinspection PyProtectedMember
-        self._ref = self._screen._canvas.create_polygon(
-            tk_vertices,
-            fill=self._screen._colorstr(self._color),
-            outline=self._screen._screen._colorstr(self._border.__value__()),
-            width=self._border_width,
-            state=state
-        )
-
-    # noinspection PyProtectedMember
-    def update(self):
-        self._check()
-
-        old_ref = self._ref
-        shape = self._shape  # List of normal vertices.
-
-        a = math.pi * 2 / self._num_sides * (PIXEL_RATIO / 2)
-        n = self._num_sides
-
-        # Degree converted to radians
-        apothem = a / (2 * math.tan((180 / n) *
-                                    math.pi / 180))
-
-        true_width = PIXEL_RATIO
-        true_height = apothem * 2
-
-        width = self._width
-        height = self._height
-
-        scale_factor = (width / true_width, height / true_height)
-
-        cx = 0
-        cy = 0
-
-        vertices = [Location(vertex[0], vertex[1]) for vertex in shape]
-
-        for vertex in vertices:
-            vertex.moveto(scale_factor[0] * (vertex.x() - cx) + cx, -scale_factor[1] * (vertex.y() - cy) + cy)
-
-            vertex.move(self.x() + width / 2, self.y() + height / 2)
-            vertex.move(dy=PIXEL_RATIO - true_height)
-
-        self._vertices = vertices
-
-        self._vertices = self._rotate(self._vertices, self._angle)
-
-        tk_vertices = []  # we need to convert to tk's coordinate system.
-        for vertex in self._vertices:
-            tk_vertices.append((vertex.x() - (self._screen.width() / 2),
-                                (vertex.y() - (self._screen.height() / 2))))
-
-        state = tk.NORMAL if self._visible else tk.HIDDEN
-        color_state = self._color if self._fill else Color.NONE
-
-        try:
-            # noinspection PyProtectedMember
-            self._ref = self._screen._canvas.create_polygon(
-                tk_vertices,
-                fill=self._screen._colorstr(color_state),
-                outline=self._screen._screen._colorstr(self._border.__value__()),
-                width=self._border_width,
-                state=state,
-                joinstyle=tk.MITER
-            )
-
-            self._screen._canvas.tag_lower(self._ref, old_ref)
-            self._screen._canvas.delete(old_ref)
-        except:
-            pass
+        :return a Polygon
+        """
+        clone = Polygon(self._screen, self._num_sides, self.x(), self.y(), self.width(), self.height(),
+                        self.color(), self.border(), self.fill(), rotation=self.rotation(),
+                        visible=self.visible())
+        clone.border_width(self.border_width())
+        return clone
 
 
 class Image(Renderable):
     """
-    Image class. Supports basic formats: PNG, GIF, JPG, PPM, images.
+    Drawable image supporting the basic PNG, GIF, and PPM formats.
 
-    NOTE: This class supports the basic displaying of images, but also supports much more,
-    such as image modification (width, height, color, etc) if you have PIL (Pillow) installed!
-    You can install PIL/Pillow by running: `pip install pillow` in a terminal!
+    Displaying those formats and reading intrinsic dimensions use the Tk
+    backend directly. Pillow is additionally required for other formats and
+    for bitmap operations such as resizing, tinting, rotating, flipping, and
+    animated-frame control.
     """
-
-    TKINTER_TYPES = ['.png', '.gif', '.ppm']
 
     # (x, y) INITIALIZERS
 
-    @overload(Screen, str, (int, float), (int, float), (int, float), (int, float), Color, Color, int, bool)
-    def __init__(self, screen: Screen, image: str, x: float = 0, y: float = 0,
-                 width: float = None,
-                 height: float = None,
-                 color: Color = None,
-                 border: Color = Color.NONE,
-                 rotation: float = 0,
-                 visible: bool = True):
+    # Two constructor forms: (x, y) and (location). The dispatcher honors default
+    # arguments, so each full signature also covers every shorter call. Only the
+    # screen and image path are required; x, y, width and height all default.
+    if TYPE_CHECKING:
+        @_overload
+        def __init__(self, screen: Screen, image: str, x: float = ..., y: float = ..., width: Optional[float] = ..., height: Optional[float] = ..., color: Optional[Color] = ..., border: Color = ..., rotation: float = ..., visible: bool = ...) -> None: ...
+
+        @_overload
+        def __init__(self, screen: Screen, image: str, location: Location, width: Optional[float] = ..., height: Optional[float] = ..., color: Optional[Color] = ..., border: Color = ..., rotation: float = ..., visible: bool = ...) -> None: ...
+
+        def __init__(self, *args, **kwargs) -> None: ...
+
+    else:
+        @overload(Screen, str, (int, float), (int, float), (int, float), (int, float), Color, Color, (int, float), bool)
+        def __init__(self, screen: Screen, image: str, x: float = 0, y: float = 0,
+                     width: float = None,
+                     height: float = None,
+                     color: Color = None,
+                     border: Color = Color.NONE,
+                     rotation: float = 0,
+                     visible: bool = True):
+            self._init_image(screen, image, x, y, width, height, color, border, rotation, visible)
+
+        @overload(Screen, str, Location, (int, float), (int, float), Color, Color, (int, float), bool)
+        def __init__(self, screen: Screen, image: str, location: Location,
+                     width: float = None,
+                     height: float = None,
+                     color: Color = None,
+                     border: Color = Color.NONE,
+                     rotation: float = 0,
+                     visible: bool = True):
+            self._init_image(screen, image, location.x(), location.y(),
+                             width, height, color, border, rotation, visible)
+
+    def _init_image(self, screen, image, x, y, width, height, color, border, rotation, visible):
+        verify(color, (Color, None), border, (Color, None), rotation, (float, int), visible, bool)
         self._image_name = image
-        self._original = None
 
-        # Filetype Checking
-        split = image.split('.')
-        if len(split) <= 1:
-            raise PydrawError('File must have extension filetype:', self._image_name)
+        self._width, self._height = screen._call_backend('measure_image', image)
 
-        filetype = split[len(split) - 1]
+        if width is not None:
+            verify(width, (float, int))
+        if height is not None:
+            verify(height, (float, int))
 
-        import os
-        if not os.path.isfile(image):
-            raise InvalidArgumentError(f'Image does not exist or is directory: {image}')
+        if width is not None and height is None:
+            if self._width:
+                height = self._height * width / self._width
+        elif height is not None and width is None:
+            if self._height:
+                width = self._width * height / self._height
 
-        if filetype in self.TKINTER_TYPES:
-            self._image = tk.PhotoImage(name=image, file=image)
-        else:
-            try:
-                from PIL import Image, ImageTk
-                image = Image.open(self._image_name)
-                self._original = image  # We save the originally loaded image for easy modification
-
-                self._image = ImageTk.PhotoImage(image)
-            except:
-                raise UnsupportedError('As PIL is not installed, only .png, .gif, and .ppm images are supported! '
-                                       'Install Pillow via: \'pip install pillow\'.')
-
-        self._width = self._image.width()
-        self._height = self._image.height()
+        if width is not None:
+            self._width = width
+        if height is not None:
+            self._height = height
 
         self._frame = -1
         self._frames = -1
 
         self._mask = 123
 
-        self._shape = ((-10, 10), (10, 10), (10, -10), (-10, -10))
+        # Resample quality for resize/rotate. True (default) keeps the smooth
+        # LANCZOS/BILINEAR filters; False uses NEAREST, which is ~13x cheaper on
+        # rotation and ideal for pixel-art sprites in a game loop.
+        self._smooth = True
 
-        # We have to monkey patch PIL if we modify the image, but we don't want to cause a RecursionError (call once)
-        self._patched = False
+        # Flips are retained as source-image state so they survive later image
+        # rebuilds caused by resizing, tinting, borders, rotation, or GIF frames.
+        self._flip_x = False
+        self._flip_y = False
 
         super().__init__(screen, x, y, self._width, self._height, color=Color.NONE, border=border,
                          rotation=rotation, visible=visible)
-        self._setup()
-
-        if width is not None and width != self._width:
-            self.width(width)
-        if height is not None and height != self._height:
-            self.height(height)
 
         if color is not None:
             self.color(color)
 
-        if border is not None:
-            self.border(border)
-
-    @overload(Screen, str, (int, float), (int, float))
-    def __init__(self, screen: Screen, image: str, x: float = 0, y: float = 0,
-                 width: float = None,
-                 height: float = None,
-                 color: Color = None,
-                 border: Color = Color.NONE,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._image_name = image
-        self._original = None
-
-        # Filetype Checking
-        split = image.split('.')
-        if len(split) <= 1:
-            raise PydrawError('File must have extension filetype:', self._image_name)
-
-        filetype = split[len(split) - 1]
-
-        import os
-        if not os.path.isfile(image):
-            raise InvalidArgumentError(f'Image does not exist or is directory: {image}')
-
-        if filetype in self.TKINTER_TYPES:
-            self._image = tk.PhotoImage(name=image, file=image)
-        else:
-            try:
-                from PIL import Image, ImageTk
-                image = Image.open(self._image_name)
-                self._original = image  # We save the originally loaded image for easy modification
-
-                self._image = ImageTk.PhotoImage(image)
-            except:
-                raise UnsupportedError('As PIL is not installed, only .png, .gif, and .ppm images are supported! '
-                                       'Install Pillow via: \'pip install pillow\'.')
-
-        self._width = self._image.width()
-        self._height = self._image.height()
-
-        self._frame = -1
-        self._frames = -1
-
-        self._mask = 123
-
-        # We have to monkey patch PIL if we modify the image, but we don't want to cause a RecursionError (call once)
-        self._patched = False
-
-        super().__init__(screen, x, y, self._width, self._height, color=Color.NONE, border=border,
-                         rotation=rotation, visible=visible)
-        self._setup()
-
-        if width is not None and width != self._width:
-            self.width(width)
-        if height is not None and height != self._height:
-            self.height(height)
-
-        if color is not None:
-            self.color(color)
-
-        if border is not None:
-            self.border(border)
-
-    @overload(Screen, str, (int, float), (int, float), (int, float), (int, float))
-    def __init__(self, screen: Screen, image: str, x: float = 0, y: float = 0,
-                 width: float = None,
-                 height: float = None,
-                 color: Color = None,
-                 border: Color = Color.NONE,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._image_name = image
-        self._original = None
-
-        # Filetype Checking
-        split = image.split('.')
-        if len(split) <= 1:
-            raise PydrawError('File must have extension filetype:', self._image_name)
-
-        filetype = split[len(split) - 1]
-
-        import os
-        if not os.path.isfile(image):
-            raise InvalidArgumentError(f'Image does not exist or is directory: {image}')
-
-        if filetype in self.TKINTER_TYPES:
-            self._image = tk.PhotoImage(name=image, file=image)
-        else:
-            try:
-                from PIL import Image, ImageTk
-                image = Image.open(self._image_name)
-                self._original = image  # We save the originally loaded image for easy modification
-
-                self._image = ImageTk.PhotoImage(image)
-            except:
-                raise UnsupportedError('As PIL is not installed, only .png, .gif, and .ppm images are supported! '
-                                       'Install Pillow via: \'pip install pillow\'.')
-
-        self._width = self._image.width()
-        self._height = self._image.height()
-
-        self._frame = -1
-        self._frames = -1
-
-        self._mask = 123
-
-        # We have to monkey patch PIL if we modify the image, but we don't want to cause a RecursionError (call once)
-        self._patched = False
-
-        super().__init__(screen, x, y, self._width, self._height, color=Color.NONE, border=border,
-                         rotation=rotation, visible=visible)
-        self._setup()
-
-        if width is not None and width != self._width:
-            self.width(width)
-        if height is not None and height != self._height:
-            self.height(height)
-
-        if color is not None:
-            self.color(color)
-
-        if border is not None:
-            self.border(border)
-
-    @overload(Screen, str, (int, float), (int, float), (int, float), (int, float), Color)
-    def __init__(self, screen: Screen, image: str, x: float = 0, y: float = 0,
-                 width: float = None,
-                 height: float = None,
-                 color: Color = None,
-                 border: Color = Color.NONE,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._image_name = image
-        self._original = None
-
-        # Filetype Checking
-        split = image.split('.')
-        if len(split) <= 1:
-            raise PydrawError('File must have extension filetype:', self._image_name)
-
-        filetype = split[len(split) - 1]
-
-        import os
-        if not os.path.isfile(image):
-            raise InvalidArgumentError(f'Image does not exist or is directory: {image}')
-
-        if filetype in self.TKINTER_TYPES:
-            self._image = tk.PhotoImage(name=image, file=image)
-        else:
-            try:
-                from PIL import Image, ImageTk
-                image = Image.open(self._image_name)
-                self._original = image  # We save the originally loaded image for easy modification
-
-                self._image = ImageTk.PhotoImage(image)
-            except:
-                raise UnsupportedError('As PIL is not installed, only .png, .gif, and .ppm images are supported! '
-                                       'Install Pillow via: \'pip install pillow\'.')
-
-        self._width = self._image.width()
-        self._height = self._image.height()
-
-        self._frame = -1
-        self._frames = -1
-
-        self._mask = 123
-
-        # We have to monkey patch PIL if we modify the image, but we don't want to cause a RecursionError (call once)
-        self._patched = False
-
-        super().__init__(screen, x, y, self._width, self._height, color=Color.NONE, border=border,
-                         rotation=rotation, visible=visible)
-        self._setup()
-
-        if width is not None and width != self._width:
-            self.width(width)
-        if height is not None and height != self._height:
-            self.height(height)
-
-        if color is not None:
-            self.color(color)
-
-        if border is not None:
-            self.border(border)
-
-    # Location INITIALIZERS
-
-    @overload(Screen, str, Location)
-    def __init__(self, screen: Screen, image: str, location: Location,
-                 width: float = None,
-                 height: float = None,
-                 color: Color = None,
-                 border: Color = Color.NONE,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._image_name = image
-        self._original = None
-
-        x = location.x()
-        y = location.y()
-
-        # Filetype Checking
-        split = image.split('.')
-        if len(split) <= 1:
-            raise PydrawError('File must have extension filetype:', self._image_name)
-
-        filetype = split[len(split) - 1]
-
-        import os
-        if not os.path.isfile(image):
-            raise InvalidArgumentError(f'Image does not exist or is directory: {image}')
-
-        if filetype in self.TKINTER_TYPES:
-            self._image = tk.PhotoImage(name=image, file=image)
-        else:
-            try:
-                from PIL import Image, ImageTk
-                image = Image.open(self._image_name)
-                self._original = image  # We save the originally loaded image for easy modification
-
-                self._image = ImageTk.PhotoImage(image)
-            except:
-                raise UnsupportedError('As PIL is not installed, only .png, .gif, and .ppm images are supported! '
-                                       'Install Pillow via: \'pip install pillow\'.')
-
-        self._width = self._image.width()
-        self._height = self._image.height()
-
-        self._frame = -1
-        self._frames = -1
-
-        self._mask = 123
-
-        # We have to monkey patch PIL if we modify the image, but we don't want to cause a RecursionError (call once)
-        self._patched = False
-
-        super().__init__(screen, x, y, self._width, self._height, color=Color.NONE, border=border,
-                         rotation=rotation, visible=visible)
-        self._setup()
-
-        if width is not None and width != self._width:
-            self.width(width)
-        if height is not None and height != self._height:
-            self.height(height)
-
-        if color is not None:
-            self.color(color)
-
-        if border is not None:
-            self.border(border)
-
-    @overload(Screen, str, Location, (int, float), (int, float))
-    def __init__(self, screen: Screen, image: str, location: Location,
-                 width: float = None,
-                 height: float = None,
-                 color: Color = None,
-                 border: Color = Color.NONE,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._image_name = image
-        self._original = None
-
-        x = location.x()
-        y = location.y()
-
-        # Filetype Checking
-        split = image.split('.')
-        if len(split) <= 1:
-            raise PydrawError('File must have extension filetype:', self._image_name)
-
-        filetype = split[len(split) - 1]
-
-        import os
-        if not os.path.isfile(image):
-            raise InvalidArgumentError(f'Image does not exist or is directory: {image}')
-
-        if filetype in self.TKINTER_TYPES:
-            self._image = tk.PhotoImage(name=image, file=image)
-        else:
-            try:
-                from PIL import Image, ImageTk
-                image = Image.open(self._image_name)
-                self._original = image  # We save the originally loaded image for easy modification
-
-                self._image = ImageTk.PhotoImage(image)
-            except:
-                raise UnsupportedError('As PIL is not installed, only .png, .gif, and .ppm images are supported! '
-                                       'Install Pillow via: \'pip install pillow\'.')
-
-        self._width = self._image.width()
-        self._height = self._image.height()
-
-        self._frame = -1
-        self._frames = -1
-
-        self._mask = 123
-
-        # We have to monkey patch PIL if we modify the image, but we don't want to cause a RecursionError (call once)
-        self._patched = False
-
-        super().__init__(screen, x, y, self._width, self._height, color=Color.NONE, border=border,
-                         rotation=rotation, visible=visible)
-        self._setup()
-
-        if width is not None and width != self._width:
-            self.width(width)
-        if height is not None and height != self._height:
-            self.height(height)
-
-        if color is not None:
-            self.color(color)
-
-        if border is not None:
-            self.border(border)
-
-    @overload(Screen, str, Location, (int, float), (int, float), Color)
-    def __init__(self, screen: Screen, image: str, location: Location,
-                 width: float = None,
-                 height: float = None,
-                 color: Color = None,
-                 border: Color = Color.NONE,
-                 rotation: float = 0,
-                 visible: bool = True):
-        self._image_name = image
-        self._original = None
-
-        x = location.x()
-        y = location.y()
-
-        # Filetype Checking
-        split = image.split('.')
-        if len(split) <= 1:
-            raise PydrawError('File must have extension filetype:', self._image_name)
-
-        filetype = split[len(split) - 1]
-
-        import os
-        if not os.path.isfile(image):
-            raise InvalidArgumentError(f'Image does not exist or is directory: {image}')
-
-        if filetype in self.TKINTER_TYPES:
-            self._image = tk.PhotoImage(name=image, file=image)
-        else:
-            try:
-                from PIL import Image, ImageTk
-                image = Image.open(self._image_name)
-                self._original = image  # We save the originally loaded image for easy modification
-
-                self._image = ImageTk.PhotoImage(image)
-            except:
-                raise UnsupportedError('As PIL is not installed, only .png, .gif, and .ppm images are supported! '
-                                       'Install Pillow via: \'pip install pillow\'.')
-
-        self._width = self._image.width()
-        self._height = self._image.height()
-
-        self._frame = -1
-        self._frames = -1
-
-        self._mask = 123
-
-        # We have to monkey patch PIL if we modify the image, but we don't want to cause a RecursionError (call once)
-        self._patched = False
-
-        super().__init__(screen, x, y, self._width, self._height, color=Color.NONE, border=border,
-                         rotation=rotation, visible=visible)
-        self._setup()
-
-        if width is not None and width != self._width:
-            self.width(width)
-        if height is not None and height != self._height:
-            self.height(height)
-
-        if color is not None:
-            self.color(color)
-
-        if border is not None:
+        if border is not None and border != Color.NONE:
             self.border(border)
 
     # noinspection PyProtectedMember
     def _setup(self):
-        # Pre-register the vertices so we don't have issues with .center()
         self._vertices = self.vertices()
+        self._register_render()
 
-        real_location = self._screen.canvas_location(self.x(), self.y())
-        self._ref = self._screen._canvas.create_image(real_location.x() + self._width / 2,
-                                                      real_location.y() + self._height / 2, image=self._image)
+    def _render_node(self):
+        return ImageNode(
+            self._render_id,
+            self._image_name,
+            (self.x(), self.y()),
+            self._width,
+            self._height,
+            self._angle,
+            None if self._color == Color.NONE else self._color.rgb(),
+            self._mask,
+            None if self._border == Color.NONE else self._border.rgb(),
+            self._smooth,
+            self._flip_x,
+            self._flip_y,
+            self._frame,
+            self._visible,
+        )
 
     # def moveto(self, *args, **kwargs) -> None:
     #     """
@@ -3769,21 +2346,27 @@ class Image(Renderable):
     #
     #     self._location.moveto(*args, **kwargs)
     #
-    #     # new_location = self._screen.canvas_location(self._location.x(), self._location.y())
-    #     # self._screen._canvas.moveto(self._ref, new_location.x(), new_location.y())
     #     # self._update_coords()
     #     self.update()
 
     def width(self, width: float = None) -> float:
         """
-        Get or set the width of the image (REQUIRES: PIL or Pillow)
+        Get or set the image width in pixels.
+
+        Reading the current width does not require Pillow. Setting it rebuilds
+        the bitmap and may require Pillow; the Tk backend requires Pillow when
+        the displayed size actually changes.
 
         :param width: the width to set to, if any
-        :return: None
+        :return: the width of the image
         """
 
         if width is not None:
             verify(width, (float, int))
+
+            if self._width == width:
+                return width
+
             self._width = width
             self.update(True)
 
@@ -3799,6 +2382,10 @@ class Image(Renderable):
 
         if height is not None:
             verify(height, (float, int))
+
+            if self._height == height:
+                return height
+
             self._height = height
             self.update(True)
 
@@ -3809,17 +2396,44 @@ class Image(Renderable):
         Retrieves or applies a color-mask to the image
 
         :param color: the color to mask to, if any
-        :param alpha: The alpha level of the mask, defaults to 123 (half of 255)
+        :param alpha: Tint intensity from 0 (original colors) to 255 (full tint), defaults to 123
         :return: the mask-color of the object
         """
 
         if color is not None:
-            verify(color, Color)
+            verify(color, Color, alpha, int)
+            if alpha < 0 or alpha > 255:
+                raise InvalidArgumentError(
+                    'Image#color(): alpha must be between 0 and 255.'
+                )
+
+            if self._color == color and self._mask == alpha:
+                return self._color
+
             self._color = color
             self._mask = alpha
             self.update(True)
 
         return self._color
+
+    def smooth(self, smooth: bool = None) -> bool:
+        """
+        Get or set the resampling quality used when resizing/rotating the image.
+
+        True (default) uses smooth filters (LANCZOS/BILINEAR); False uses NEAREST,
+        which is dramatically faster (~13x on rotation) and crisp for pixel-art
+        sprites - ideal in a game loop.
+
+        :param smooth: True for smooth, False for fast/nearest, if setting
+        :return: whether smooth resampling is enabled
+        """
+
+        if smooth is not None:
+            verify(smooth, bool)
+            self._smooth = smooth
+            self.update(True)
+
+        return self._smooth
 
     def rotation(self, angle: float = None) -> float:
         """
@@ -3831,10 +2445,14 @@ class Image(Renderable):
 
         if angle is not None:
             verify(angle, (float, int))
+
+            if self._angle == angle:
+                return angle % 360
+
             self._angle = angle
             self.update(True)
 
-        return self._angle
+        return self._angle % 360
 
     # noinspection PyMethodOverriding
     def rotate(self, angle_diff: float) -> None:
@@ -3845,10 +2463,55 @@ class Image(Renderable):
         :return: None
         """
 
+        verify(angle_diff, (float, int))
         if angle_diff != 0:
-            verify(angle_diff, (float, int))
             self._angle += angle_diff
             self.update(True)
+
+    def transform(self, transform: tuple = None) -> tuple:
+        """
+        Get or set the transform of the Image.
+        Transforms represent the width, height, and rotation of the Image.
+
+        You can retrieve a Transform from an Image with this method and set the transform the same way.
+
+        :param transform: the transform to set to, if any.
+        :return: the transform
+        """
+
+        if transform is not None:
+            verify(transform, tuple)
+            if not len(transform) == 3:
+                raise InvalidArgumentError(
+                    'Image#transform(): expected (width, height, rotation).'
+                )
+            verify(transform[0], (float, int), transform[1], (float, int), transform[2], (float, int))
+
+            update_width = transform[0] != self._width
+            update_height = transform[1] != self._height
+            update_rotation = transform[2] % 360 != self._angle % 360
+
+            if not update_width and not update_height and not update_rotation:
+                return self._width, self._height, self._angle % 360
+
+            self._width = transform[0]
+            self._height = transform[1]
+            self._angle = transform[2]
+
+            self.update(True)
+
+        return self._width, self._height, self._angle % 360
+
+
+
+    @_overload
+    def center(self, x: float, y: float) -> Location: ...
+
+    @_overload
+    def center(self, location: Location) -> Location: ...
+
+    @_overload
+    def center(self, *, move_to: Location = ..., x: float = ..., y: float = ...) -> Location: ...
 
     def center(self, *args, **kwargs) -> Location:
         """
@@ -3860,40 +2523,52 @@ class Image(Renderable):
         :return: Location object representing center of Image
         """
 
+        verify_keywords(kwargs, ('move_to', 'x', 'y'), 'Image#center()')
+
         if len(args) == 0 and len(kwargs) == 0:
             return self._center()
 
         location = Location(self._center())
         if len(args) != 0:
-            if type(args[0]) is Location or type(args[0]) is tuple:
+            if len(args) == 1 and (type(args[0]) is Location or type(args[0]) is tuple):
                 location.moveto(args[0])
             elif type(args[0]) == float or type(args[0]) is int:
                 if len(args) != 2:
-                    raise InvalidArgumentError(".center() requires both x and y passed unless using keywords.")
+                    raise InvalidArgumentError('Image#center(): expected both x and y.')
                 elif type(args[1]) is not float and type(args[1]) is not int:
-                    raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
+                    raise InvalidArgumentError(
+                        'Image#center(): expected a tuple/Location or two numbers (x, y).'
+                    )
 
                 location.moveto(args[0], args[1])
             else:
-                raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
+                raise InvalidArgumentError(
+                    'Image#center(): expected a tuple/Location or two numbers (x, y).'
+                )
 
         if len(kwargs) != 0:
             if 'move_to' in kwargs:
                 if type(kwargs['move_to']) is Location or type(kwargs['move_to']) is tuple:
                     location.moveto(kwargs['move_to'])
                 else:
-                    raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
+                    raise InvalidArgumentError(
+                        'Image#center(): expected a tuple/Location or two numbers (x, y).'
+                    )
 
             if 'x' in kwargs:
                 if type(kwargs['x']) is float or type(kwargs['x']) is int:
                     location.x(kwargs['x'])
                 else:
-                    raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
+                    raise InvalidArgumentError(
+                        'Image#center(): expected a tuple/Location or two numbers (x, y).'
+                    )
             if 'y' in kwargs:
                 if type(kwargs['y']) is float or type(kwargs['y']) is int:
                     location.y(kwargs['y'])
                 else:
-                    raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
+                    raise InvalidArgumentError(
+                        'Image#center(): expected a tuple/Location or two numbers (x, y).'
+                    )
 
         return self._center(location)
 
@@ -3925,19 +2600,30 @@ class Image(Renderable):
         Unsupported: This doesn't make sense for images.
         """
 
-        raise UnsupportedError('This method is not supported for Images!')
+        raise UnsupportedError('Image#fill(): fill is unsupported for images.')
 
     def vertices(self) -> list:
         """
-        Returns the list of vertices for the Renderable.
-        (The vertices will be returned clockwise, starting from the top-leftmost point)
+        Return the four transformed image corners. Before rotation they
+        follow the anchor, the width offset, both offsets, and the height
+        offset. Negative dimensions reflect the corresponding axis.
 
         :return: a list of Locations representing the vertices
         """
 
-        vertices = [self.location(), Location(self.x() + self.width(), self.y()),
-                    Location(self.x() + self.width(), self.y() + self.height()),
-                    Location(self.x(), self.y() + self.height())]
+        # Note: the first vertex is a clone of the location, not self.location()
+        # itself - _setup() caches vertices() into self._vertices, and
+        # _translate() shifts every cached vertex in place. Aliasing the live
+        # location here would let a move shift it twice (once via _location.move,
+        # once via the vertex loop), doubling the displacement. The remaining
+        # vertices are built from known numbers, so we use the _raw fast path.
+        x = self.x()
+        y = self.y()
+        w = self.width()
+        h = self.height()
+        vertices = [self.location().clone(), Location._raw(x + w, y),
+                    Location._raw(x + w, y + h),
+                    Location._raw(x, y + h)]
 
         if self._angle != 0:
 
@@ -3946,8 +2632,8 @@ class Image(Renderable):
             cosine = math.cos(theta)
             sine = math.sin(theta)
 
-            center_x = self.x() + self.width() / 2
-            center_y = self.y() + self.width() / 2
+            center_x = x + w / 2
+            center_y = y + h / 2
 
             new_vertices = []
             for vertex in vertices:
@@ -3957,15 +2643,36 @@ class Image(Renderable):
 
                 new_x = (old_x * cosine - old_y * sine) + center_x
                 new_y = (old_x * sine + old_y * cosine) + center_y
-                new_vertices.append(Location(new_x, new_y))
+                new_vertices.append(Location._raw(new_x, new_y))
 
             vertices = new_vertices
 
         return vertices
 
-    def flip(self, axis: str = 'y'):
-        # TODO: Finish this noah
-        pass
+    def flip(self, axis: str = 'y') -> None:
+        """
+        Flip the image across an axis.
+
+        Flipping across the x-axis reverses the image vertically; flipping
+        across the y-axis reverses it horizontally. Calling this method again
+        with the same axis restores the original orientation.
+
+        Requires PIL/Pillow.
+
+        :param axis: the axis to flip across, either ``'x'`` or ``'y'``
+        :return: None
+        """
+
+        verify(axis, str)
+        axis = axis.lower()
+        if axis == 'x':
+            self._flip_x = not self._flip_x
+        elif axis == 'y':
+            self._flip_y = not self._flip_y
+        else:
+            raise InvalidArgumentError("Image#flip(): axis must be 'x' or 'y'.")
+
+        self.update(True)
 
     def load(self) -> None:
         """
@@ -3974,22 +2681,24 @@ class Image(Renderable):
         :return: None
         """
 
-        from PIL import Image
-        # from PIL import GifImagePlugin
-
-        image = Image.open(self._image_name)
-        if hasattr(image, 'n_frames'):
-            self._frames = image.n_frames
-            self._frame = 0
-        else:
-            raise PydrawError('GIF is not animated, so it cannot be loaded!')
+        self._frames = self._screen._call_backend('image_frames', self._image_name)
+        self._frame = 0
+        self._invalidate_render()
 
     def next(self) -> None:
         """
-        Changes frame to the next frame (Can only be used with animated GIFs)
+        Advance to the next frame of a successfully loaded animated image.
 
-        :return:
+        Call :meth:`load` first. Raises ``PydrawError`` when no positive frame
+        count has been loaded.
+
+        :return: None
         """
+        if self._frames <= 0:
+            raise PydrawError(
+                'Image#next(): load an animated image before advancing frames.'
+            )
+
         self._frame += 1
 
         if self._frame >= self._frames:
@@ -3998,14 +2707,21 @@ class Image(Renderable):
         self.update(True)
 
     def frame(self, frame: int = None) -> int:
-        """
-        Set the current frame.
+        """Read the current frame or select one after calling :meth:`load`.
 
-        :param frame: the frame-index to set to
-        :return: the current frame
+        :param frame: an integer from zero through the loaded frame count minus one
+        :return: the current frame index, or -1 before loading
+        :raises PydrawError: if a frame is selected before loading
+        :raises InvalidArgumentError: if the index is invalid
         """
 
         if frame is not None:
+            if self._frames <= 0:
+                raise PydrawError('Image.frame(): call load() before selecting a frame.')
+            if type(frame) is not int or not 0 <= frame < self._frames:
+                raise InvalidArgumentError(
+                    f'Image.frame(): expected an integer from 0 to {self._frames - 1}, received {frame!r}.'
+                )
             self._frame = frame
             self.update(True)
 
@@ -4013,138 +2729,95 @@ class Image(Renderable):
 
     def frames(self) -> int:
         """
-        Returns how many frames there are, returns -1 if not animated, 0 if corrupted file.
+        Return the loaded frame count.
 
-        :return:
+        Before :meth:`load`, this returns ``-1``. After a successful load it
+        is a positive frame count; errors raised while loading are propagated.
+
+        :return: ``-1`` before loading, otherwise the positive frame count
         """
 
         return self._frames
 
     def clone(self) -> 'Image':
-        constructor = type(self)
-        return constructor(self._screen, self._image_name, self.x(), self.y(), self.height(), self.width(),
-                           self.color(), self.border(), self.rotation(), self.visible())
-
-    @staticmethod
-    def _monkey_patch_del():
-        """
-        We monkey patch the del function for PIL, so it doesn't do stupid things.
-
-        :return:
-        """
-        from PIL import ImageTk
-
-        # monkey patch TKinter from this dumb bug they don't catch in TK.PhotoImage
-        old_del = ImageTk.PhotoImage.__del__
-
-        def new_del(self):
-            try:
-                old_del(self)
-            except (AttributeError, RecursionError):
-                pass  # Yeah, we don't care.
-            pass
-
-        ImageTk.PhotoImage.__del__ = new_del
-
-    def _check_patch(self):
-        if not self._patched:
-            self._monkey_patch_del()  # If we do have PIL we need to monkey patch this immediately.
-            self._patched = True
+        """Copy the image's appearance and current frame. The copies advance independently."""
+        clone = type(self)(self._screen, self._image_name, self.x(), self.y(), self.width(), self.height(),
+                           self.color(), self.border(), rotation=self.rotation(), visible=self.visible())
+        clone._border_width = self._border_width
+        clone._mask = self._mask
+        clone._smooth = self._smooth
+        clone._flip_x = self._flip_x
+        clone._flip_y = self._flip_y
+        clone._frames = self._frames
+        clone._frame = self._frame
+        return clone
 
     def _update_coords(self):
         """
         Usually used to update x/y or vertices, but in this case we just update our width and height
         """
         self._check()
-        self.update()
-
-        # self._width = true_width
-        # self._height = true_height * (self._text.count('\n') + 1)
+        self._vertices = self.vertices()
+        self._invalidate_render()
 
 
     # noinspection PyProtectedMember
     def update(self, updated: bool = False):
         self._check()
-
-        if updated:
-            try:
-                from PIL import Image, ImageTk, ImageOps
-
-                self._check_patch()
-
-                # Optimized (only read file once, caching everything else)
-                # TODO: In the future, caching images by filename could increase efficiency, but have serious pitfalls.
-                # ^ Perhaps if we hash the image we could then compare against future hashes to check if the file
-                # has been modified or not. (Noah)
-                if self._original is not None:
-                    image = self._original.copy()
-                else:
-                    image = Image.open(self._image_name)
-                    self._original = image.copy()
-
-                if self._frame != -1:
-                    try:
-                        self._original.seek(self._frame)  # we have to seek on original for some reason.
-                    except EOFError:
-                        raise PydrawError(f'No more frames in GIF: {self._image_name}!')
-
-                image = image.convert('RGBA')  # Convert so we can color-filter the image
-
-                if self._color is not None and self._color != Color.NONE:
-                    r, g, b, alpha = image.split()
-                    gray = ImageOps.grayscale(image)
-                    result = ImageOps.colorize(gray, (0, 0, 0, 0),
-                                               (
-                                                   self._color.red(), self._color.green(), self._color.blue(),
-                                                   self._mask))
-                    result.putalpha(alpha)
-                    image = result
-
-                if self._border is not None and self._border is not Color.NONE:
-                    image = ImageOps.expand(image, border=10, fill=self._border.rgb())
-
-                # Do the resizing last, so we can make sure the other manipulations work properly
-                image = image.resize((int(self.width()), int(self.height())), Image.LANCZOS)
-
-                if self._angle != 0:
-                    image = image.rotate(-self._angle, resample=Image.BILINEAR, expand=1, fillcolor=None)
-
-                self._image = ImageTk.PhotoImage(image=image)
-            except (RuntimeError, AttributeError) as e:
-                raise e
-                pass  # We are catching some stupid errors from Tkinter involving images and program exiting.
-            except ImportError:
-                raise UnsupportedError('As PIL is not installed, you cannot modify images! '
-                                       'Install Pillow via: \'pip install pillow\'.')
-
-        try:
-            old_ref = self._ref
-            real_location = self._screen.canvas_location(self.x(), self.y())
-
-            state = tk.NORMAL if self._visible else tk.HIDDEN
-
-            self._ref = self._screen._canvas.create_image(real_location.x() + self._width / 2,
-                                                          real_location.y() + self._height / 2, image=self._image,
-                                                          state=state)
-
-            self._screen._canvas.tag_lower(self._ref, old_ref)
-            self._screen._canvas.delete(old_ref)
-        except tk.TclError:
-            pass
+        self._vertices = self.vertices()
+        self._invalidate_render()
 
 
 class Text(CustomRenderable):
-    _anchor = 'nw'  # sw technically means southwest, but it means bottom left anchor. (we change to top left in code)
-    _aligns = {'left': tk.LEFT, 'center': tk.CENTER, 'right': tk.RIGHT}
+    """Draw text at a position. Use a newline character to start another line."""
+
+    _aligns = ('left', 'center', 'right')
+
+    # Four constructor forms ((x, y)/(location), each with optional Color) defer to _init_text.
+    # noinspection PyProtectedMember
+    if TYPE_CHECKING:
+        @_overload
+        def __init__(self, screen: Screen, text: str, x: float, y: float, color: Color = ..., font: str = ..., size: int = ..., align: str = ..., bold: bool = ..., italic: bool = ..., underline: bool = ..., strikethrough: bool = ..., rotation: float = ..., visible: bool = ...) -> None: ...
+
+        @_overload
+        def __init__(self, screen: Screen, text: str, location: Location, color: Color = ..., font: str = ..., size: int = ..., align: str = ..., bold: bool = ..., italic: bool = ..., underline: bool = ..., strikethrough: bool = ..., rotation: float = ..., visible: bool = ...) -> None: ...
+
+        def __init__(self, *args, **kwargs) -> None: ...
+
+    else:
+        @overload(Screen, str, (int, float), (int, float))
+        def __init__(self, screen: Screen, text: str, x: float, y: float, color: Color = Color('black'),  # noqa
+                     font: str = 'Arial', size: int = 16, align: str = 'left', bold: bool = False, italic: bool = False,
+                     underline: bool = False, strikethrough: bool = False, rotation: float = 0, visible: bool = True):
+            self._init_text(screen, text, x, y, color, font, size, align,
+                            bold, italic, underline, strikethrough, rotation, visible)
+
+        @overload(Screen, str, (int, float), (int, float), Color)
+        def __init__(self, screen: Screen, text: str, x: float, y: float, color: Color = Color('black'),  # noqa
+                     font: str = 'Arial', size: int = 16, align: str = 'left', bold: bool = False, italic: bool = False,
+                     underline: bool = False, strikethrough: bool = False, rotation: float = 0, visible: bool = True):
+            self._init_text(screen, text, x, y, color, font, size, align,
+                            bold, italic, underline, strikethrough, rotation, visible)
+
+        @overload(Screen, str, Location)
+        def __init__(self, screen: Screen, text: str, location: Location, color: Color = Color('black'),  # noqa
+                     font: str = 'Arial', size: int = 16, align: str = 'left', bold: bool = False, italic: bool = False,
+                     underline: bool = False, strikethrough: bool = False, rotation: float = 0, visible: bool = True):
+            self._init_text(screen, text, location.x(), location.y(), color, font, size, align,
+                            bold, italic, underline, strikethrough, rotation, visible)
+
+        @overload(Screen, str, Location, Color)
+        def __init__(self, screen: Screen, text: str, location: Location, color: Color = Color('black'),  # noqa
+                     font: str = 'Arial', size: int = 16, align: str = 'left', bold: bool = False, italic: bool = False,
+                     underline: bool = False, strikethrough: bool = False, rotation: float = 0, visible: bool = True):
+            self._init_text(screen, text, location.x(), location.y(), color, font, size, align,
+                            bold, italic, underline, strikethrough, rotation, visible)
 
     # noinspection PyProtectedMember
-    @overload(Screen, str, (int, float), (int, float))
-    def __init__(self, screen: Screen, text: str, x: float, y: float, color: Color = Color('black'),  # noqa
-                 font: str = 'Arial', size: int = 16, align: str = 'left', bold: bool = False, italic: bool = False,
-                 underline: bool = False, strikethrough: bool = False, rotation: float = 0, visible: bool = True):
+    def _init_text(self, screen, text, x, y, color, font, size, align,
+                   bold, italic, underline, strikethrough, rotation, visible):
         self._screen = screen
         self._location = Location(x, y)
-        self._screen._add(self)
 
         self._text = text if text is not None else ''
         self._color = color
@@ -4157,292 +2830,53 @@ class Text(CustomRenderable):
         self._strikethrough = strikethrough
         self._angle = rotation
         self._visible = visible
+        self._pen = None
 
         verify(screen, Screen, text, str, x, (float, int), y, (float, int), color, Color, font, str, size, int,
                align, str, bold, bool, italic, bool, underline, bool, strikethrough, bool, rotation, (float, int),
                visible, bool)
 
-        # Handle font and decorations
-        decorations = ''
-        if self.bold():
-            decorations += 'bold '
-        if self.italic():
-            decorations += 'italic '
-        if self.underline():
-            decorations += 'underline '
-        if self.strikethrough():
-            decorations += 'overstrike '
-
-        # we use negative font size to change from point font-size to pixel font-size.
-        font_data = (self.font(), -self.size(), decorations)
-
-        state = tk.NORMAL if self._visible else tk.HIDDEN
-
-        # import tkinter.font as tkfont
-        #
-        # font = tkfont.Font(font=font_data)
-        # true_width = font.measure(self._text)
-        # true_height = font.metrics('linespace')
-
-        true_width, true_height = self._calculate_transform(font_data)
-
-        hypotenuse = true_width / 2
-        radians = math.radians(self._angle)
-
-        dx = math.cos(radians) * hypotenuse
-        dy = math.sin(radians) * hypotenuse
-
-        real_x = (self.x() + (true_width / 2) - ((self._screen.width() / 2) + 1)) - dx
-        real_y = (self.y() - (self._screen.height() / 2)) - dy
-
-        self._ref = self._screen._screen.cv.create_text(real_x,
-                                                        real_y,
-                                                        text=self.text(),
-                                                        anchor=Text._anchor,
-                                                        justify=Text._aligns[self.align()],
-                                                        fill=self._screen._screen._colorstr(self.color().__value__()),
-                                                        font=font_data,
-                                                        state=state,
-                                                        angle=-self._angle)
-
-        # x0, y0, x1, y1 = screen._screen.cv.bbox(self._ref)
-        # self._width = x1 - x0
-        # self._height = y1 - y0
-
+        Color._require_solid(color, 'Text()')
+        if align.lower() not in self._aligns:
+            raise InvalidArgumentError(
+                f"Text(): expected align 'left', 'center', or 'right'; received {align!r}."
+            )
+        self._align = align.lower()
+        true_width, true_height = self._calculate_transform()
         self._width = true_width
         self._height = true_height * (self._text.count('\n') + 1)
-
-    @overload(Screen, str, (int, float), (int, float), Color)
-    def __init__(self, screen: Screen, text: str, x: float, y: float, color: Color = Color('black'),  # noqa
-                 font: str = 'Arial', size: int = 16, align: str = 'left', bold: bool = False, italic: bool = False,
-                 underline: bool = False, strikethrough: bool = False, rotation: float = 0, visible: bool = True):
-        self._screen = screen
-        self._location = Location(x, y)
         self._screen._add(self)
+        self._register_render()
 
-        self._text = text if text is not None else ''
-        self._color = color
-        self._font = font
-        self._size = size
-        self._align = align
-        self._bold = bold
-        self._italic = italic
-        self._underline = underline
-        self._strikethrough = strikethrough
-        self._angle = rotation
-        self._visible = visible
-
-        verify(screen, Screen, text, str, x, (float, int), y, (float, int), color, Color, font, str, size, int,
-               align, str, bold, bool, italic, bool, underline, bool, strikethrough, bool, rotation, (float, int),
-               visible, bool)
-
-        # Handle font and decorations
-        decorations = ''
-        if self.bold():
-            decorations += 'bold '
-        if self.italic():
-            decorations += 'italic '
-        if self.underline():
-            decorations += 'underline '
-        if self.strikethrough():
-            decorations += 'overstrike '
-
-        # we use negative font size to change from point font-size to pixel font-size.
-        font_data = (self.font(), -self.size(), decorations)
-
-        state = tk.NORMAL if self._visible else tk.HIDDEN
-
-        # import tkinter.font as tkfont
-        #
-        # font = tkfont.Font(font=font_data)
-        # true_width = font.measure(self._text)
-        # true_height = font.metrics('linespace')
-
-        true_width, true_height = self._calculate_transform(font_data)
-
-        hypotenuse = true_width / 2
+    def _place(self) -> tuple:
+        # Canvas anchor (x, y); the width offset keeps rotation pivoting about the center.
+        hypotenuse = self._width / 2
         radians = math.radians(self._angle)
-
         dx = math.cos(radians) * hypotenuse
         dy = math.sin(radians) * hypotenuse
 
-        real_x = (self.x() + (true_width / 2) - ((self._screen.width() / 2) + 1)) - dx
-        real_y = (self.y() - (self._screen.height() / 2)) - dy
+        return self.x() + self._width / 2 - 1 - dx, self.y() - dy
 
-        self._ref = self._screen._screen.cv.create_text(real_x,
-                                                        real_y,
-                                                        text=self.text(),
-                                                        anchor=Text._anchor,
-                                                        justify=Text._aligns[self.align()],
-                                                        fill=self._screen._screen._colorstr(self.color().__value__()),
-                                                        font=font_data,
-                                                        state=state,
-                                                        angle=-self._angle)
-
-        # x0, y0, x1, y1 = screen._screen.cv.bbox(self._ref)
-        # self._width = x1 - x0
-        # self._height = y1 - y0
-
-        self._width = true_width
-        self._height = true_height * (self._text.count('\n') + 1)
-
-    @overload(Screen, str, Location)
-    def __init__(self, screen: Screen, text: str, location: Location, color: Color = Color('black'),  # noqa
-                 font: str = 'Arial', size: int = 16, align: str = 'left', bold: bool = False, italic: bool = False,
-                 underline: bool = False, strikethrough: bool = False, rotation: float = 0, visible: bool = True):
-        x = location.x()
-        y = location.y()
-
-        self._screen = screen
-        self._location = Location(x, y)
-        self._screen._add(self)
-
-        self._text = text if text is not None else ''
-        self._color = color
-        self._font = font
-        self._size = size
-        self._align = align
-        self._bold = bold
-        self._italic = italic
-        self._underline = underline
-        self._strikethrough = strikethrough
-        self._angle = rotation
-        self._visible = visible
-
-        verify(screen, Screen, text, str, x, (float, int), y, (float, int), color, Color, font, str, size, int,
-               align, str, bold, bool, italic, bool, underline, bool, strikethrough, bool, rotation, (float, int),
-               visible, bool)
-
-        # Handle font and decorations
-        decorations = ''
-        if self.bold():
-            decorations += 'bold '
-        if self.italic():
-            decorations += 'italic '
-        if self.underline():
-            decorations += 'underline '
-        if self.strikethrough():
-            decorations += 'overstrike '
-
-        # we use negative font size to change from point font-size to pixel font-size.
-        font_data = (self.font(), -self.size(), decorations)
-
-        state = tk.NORMAL if self._visible else tk.HIDDEN
-
-        # import tkinter.font as tkfont
-        #
-        # font = tkfont.Font(font=font_data)
-        # true_width = font.measure(self._text)
-        # true_height = font.metrics('linespace')
-
-        true_width, true_height = self._calculate_transform(font_data)
-
-        hypotenuse = true_width / 2
-        radians = math.radians(self._angle)
-
-        dx = math.cos(radians) * hypotenuse
-        dy = math.sin(radians) * hypotenuse
-
-        real_x = (self.x() + (true_width / 2) - ((self._screen.width() / 2) + 1)) - dx
-        real_y = (self.y() - (self._screen.height() / 2)) - dy
-
-        self._ref = self._screen._screen.cv.create_text(real_x,
-                                                        real_y,
-                                                        text=self.text(),
-                                                        anchor=Text._anchor,
-                                                        justify=Text._aligns[self.align()],
-                                                        fill=self._screen._screen._colorstr(self.color().__value__()),
-                                                        font=font_data,
-                                                        state=state,
-                                                        angle=-self._angle)
-
-        # x0, y0, x1, y1 = screen._screen.cv.bbox(self._ref)
-        # self._width = x1 - x0
-        # self._height = y1 - y0
-
-        self._width = true_width
-        self._height = true_height * (self._text.count('\n') + 1)
-
-    @overload(Screen, str, Location, Color)
-    def __init__(self, screen: Screen, text: str, location: Location, color: Color = Color('black'),  # noqa
-                 font: str = 'Arial', size: int = 16, align: str = 'left', bold: bool = False, italic: bool = False,
-                 underline: bool = False, strikethrough: bool = False, rotation: float = 0, visible: bool = True):
-        x = location.x()
-        y = location.y()
-
-        self._screen = screen
-        self._location = Location(x, y)
-        self._screen._add(self)
-
-        self._text = text if text is not None else ''
-        self._color = color
-        self._font = font
-        self._size = size
-        self._align = align
-        self._bold = bold
-        self._italic = italic
-        self._underline = underline
-        self._strikethrough = strikethrough
-        self._angle = rotation
-        self._visible = visible
-
-        verify(screen, Screen, text, str, x, (float, int), y, (float, int), color, Color, font, str, size, int,
-               align, str, bold, bool, italic, bool, underline, bool, strikethrough, bool, rotation, (float, int),
-               visible, bool)
-
-        # Handle font and decorations
-        decorations = ''
-        if self.bold():
-            decorations += 'bold '
-        if self.italic():
-            decorations += 'italic '
-        if self.underline():
-            decorations += 'underline '
-        if self.strikethrough():
-            decorations += 'overstrike '
-
-        # we use negative font size to change from point font-size to pixel font-size.
-        font_data = (self.font(), -self.size(), decorations)
-
-        state = tk.NORMAL if self._visible else tk.HIDDEN
-
-        # import tkinter.font as tkfont
-        #
-        # font = tkfont.Font(font=font_data)
-        # true_width = font.measure(self._text)
-        # true_height = font.metrics('linespace')
-
-        true_width, true_height = self._calculate_transform(font_data)
-
-        hypotenuse = true_width / 2
-        radians = math.radians(self._angle)
-
-        dx = math.cos(radians) * hypotenuse
-        dy = math.sin(radians) * hypotenuse
-
-        real_x = (self.x() + (true_width / 2) - ((self._screen.width() / 2) + 1)) - dx
-        real_y = (self.y() - (self._screen.height() / 2)) - dy
-
-        self._ref = self._screen._screen.cv.create_text(real_x,
-                                                        real_y,
-                                                        text=self.text(),
-                                                        anchor=Text._anchor,
-                                                        justify=Text._aligns[self.align()],
-                                                        fill=self._screen._screen._colorstr(self.color().__value__()),
-                                                        font=font_data,
-                                                        state=state,
-                                                        angle=-self._angle)
-
-        # x0, y0, x1, y1 = screen._screen.cv.bbox(self._ref)
-        # self._width = x1 - x0
-        # self._height = y1 - y0
-
-        self._width = true_width
-        self._height = true_height * (self._text.count('\n') + 1)
+    def _render_node(self):
+        return TextNode(
+            self._render_id,
+            self._place(),
+            self._text,
+            self._color.rgb(),
+            self._font,
+            self._size,
+            self._align,
+            self._bold,
+            self._italic,
+            self._underline,
+            self._strikethrough,
+            self._angle,
+            self._visible,
+        )
 
     def text(self, text: str = None) -> str:
         """
-        Get or set the text. Use '\n' to separate lines
+        Get or set the text. Use '\\n' to separate lines.
 
         :param text: text to set to (str), if any
         :return: the text
@@ -4450,15 +2884,24 @@ class Text(CustomRenderable):
 
         if text is not None:
             verify(text, str)
+            if self._text == text:
+                return self._text
             self._text = text
-            try:
-                self._screen._canvas.itemconfigure(self._ref, text=self._text)
-            except tk.TclError:
-                pass
-            # self.update()
-            self._update_coords()  # update width and height
+            self._update_coords()
 
         return self._text
+
+    @_overload
+    def move(self, dx: float, dy: float) -> None: ...
+
+    @_overload
+    def move(self, location: Location) -> None: ...
+
+    @_overload
+    def move(self, dxy: Tuple[float, float]) -> None: ...
+
+    @_overload
+    def move(self, *, dx: float = ..., dy: float = ...) -> None: ...
 
     def move(self, *args, **kwargs) -> None:
         """
@@ -4467,10 +2910,22 @@ class Text(CustomRenderable):
         :return: None
         """
 
+        before_x = self._location._x
+        before_y = self._location._y
         self._location.move(*args, **kwargs)
+        self._translate(self._location._x - before_x, self._location._y - before_y)
 
-        new_location = self._screen.canvas_location(self._location.x(), self._location.y())
-        self._screen._canvas.moveto(self._ref, new_location.x(), new_location.y())
+    @_overload
+    def moveto(self, x: float, y: float) -> None: ...
+
+    @_overload
+    def moveto(self, location: Location) -> None: ...
+
+    @_overload
+    def moveto(self, xy: Tuple[float, float]) -> None: ...
+
+    @_overload
+    def moveto(self, *, x: float = ..., y: float = ...) -> None: ...
 
     def moveto(self, *args, **kwargs) -> None:
         """
@@ -4479,15 +2934,29 @@ class Text(CustomRenderable):
         :return: None
         """
 
+        before_x = self._location._x
+        before_y = self._location._y
         self._location.moveto(*args, **kwargs)
+        self._translate(self._location._x - before_x, self._location._y - before_y)
 
-        new_location = self._screen.canvas_location(self._location.x(), self._location.y())
-        self._screen._canvas.moveto(self._ref, new_location.x(), new_location.y())
+    def _translate(self, dx: float, dy: float) -> None:
+        """
+        Shift the text by (dx, dy) while retaining its geometry.
+        """
+
+        if dx == 0 and dy == 0:
+            return
+
+        self._invalidate_render()
+        self._sync_pen()
 
     # noinspection PyMethodOverriding
     def width(self) -> float:
         """
-        Get the width of the text (cannot be modified)
+        Return the text width (read-only directly).
+
+        The value is derived from the current text, font, size, and font
+        styles, so it can change when those properties are modified.
 
         :return the width of the text
         """
@@ -4497,7 +2966,10 @@ class Text(CustomRenderable):
     # noinspection PyMethodOverriding
     def height(self) -> float:
         """
-        Get the height of the text, (cannot be modified, although technically the font-size is the text's height)
+        Return the text height (read-only directly).
+
+        The value is derived from the current text, font, size, and font
+        styles, so it can change when those properties are modified.
 
         :return: the height of the text.
         """
@@ -4513,10 +2985,13 @@ class Text(CustomRenderable):
         """
 
         if color is not None:
-            verify(color, Color)
+            Color._require_solid(color, 'Text.color()')
+
+            if self._color == color:
+                return self._color
+
             self._color = color
-            self._screen._canvas.itemconfigure(self._ref, fill=self._screen._colorstr(self._color))
-            # self.update()
+            self._invalidate_render()
 
         return self._color
 
@@ -4563,11 +3038,12 @@ class Text(CustomRenderable):
         if align is not None:
             verify(align, str)
             if align.lower() not in self._aligns:
-                raise PydrawError(f'Passed alignment ("{align}") is not a valid alignment. Options: left, center, right')
+                raise InvalidArgumentError(
+                    f"Text#align(): expected 'left', 'center', or 'right'; received '{align}'."
+                )
 
             self._align = align.lower()
-            self._screen._canvas.itemconfigure(self._ref, justify=self._aligns[self._align])
-            # self.update()
+            self._invalidate_render()
 
         return self._align
 
@@ -4639,24 +3115,23 @@ class Text(CustomRenderable):
         """
         Get or set the rotation of the text
 
-        :param rotation: the strikethrough to set to, if any
+        :param rotation: the angle to set in degrees, if any
         :return: the rotation of the text
         """
 
         if rotation is not None:
             verify(rotation, (float, int))
             self._angle = rotation
-            self._screen._canvas.itemconfigure(self._ref, angle=self._angle)
-            # self.update()
+            self._invalidate_render()
 
-        return self._angle
+        return self._angle % 360
 
     def rotate(self, angle_diff: float = 0) -> None:
         """
         Rotate the angle of the text by a difference, in degrees
 
         :param angle_diff: the angle difference to rotate by
-        :return: Nonea
+        :return: None
         """
 
         verify(angle_diff, (float, int))
@@ -4666,14 +3141,25 @@ class Text(CustomRenderable):
         if isinstance(obj, Object):
             obj = obj.location()
         elif type(obj) is not Location and type(obj) is not tuple:
-            raise InvalidArgumentError('Text#lookat() must be passed either a renderable or a location!')
+            raise InvalidArgumentError(
+                f'Text#lookat(): expected a Renderable or Location; received {type(obj)} ({obj!r}).'
+            )
 
-        location = Location(obj[0], obj[1])
+        location = Location(obj)
 
         theta = math.atan2(location.y() - self.center().y(), location.x() - self.center().x()) - math.radians(self.rotation())
         theta = math.degrees(theta) + 90
 
         self.rotate(theta)
+
+    @_overload
+    def center(self, x: float, y: float) -> Location: ...
+
+    @_overload
+    def center(self, location: Location) -> Location: ...
+
+    @_overload
+    def center(self, *, move_to: Location = ..., x: float = ..., y: float = ...) -> Location: ...
 
     def center(self, *args, **kwargs) -> Location:
         """
@@ -4685,40 +3171,52 @@ class Text(CustomRenderable):
         :return: Location object representing center of Renderable
         """
 
+        verify_keywords(kwargs, ('move_to', 'x', 'y'), 'Text#center()')
+
         if len(args) == 0 and len(kwargs) == 0:
             return self._center()
 
         location = Location(self._center())
         if len(args) != 0:
-            if type(args[0]) is Location or type(args[0]) is tuple:
+            if len(args) == 1 and (type(args[0]) is Location or type(args[0]) is tuple):
                 location.moveto(args[0])
             elif type(args[0]) == float or type(args[0]) is int:
                 if len(args) != 2:
-                    raise InvalidArgumentError(".center() requires both x and y passed unless using keywords.")
+                    raise InvalidArgumentError('Text#center(): expected both x and y.')
                 elif type(args[1]) is not float and type(args[1]) is not int:
-                    raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
+                    raise InvalidArgumentError(
+                        'Text#center(): expected a tuple/Location or two numbers (x, y).'
+                    )
 
                 location.moveto(args[0], args[1])
             else:
-                raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
+                raise InvalidArgumentError(
+                    'Text#center(): expected a tuple/Location or two numbers (x, y).'
+                )
 
         if len(kwargs) != 0:
             if 'move_to' in kwargs:
                 if type(kwargs['move_to']) is Location or type(kwargs['move_to']) is tuple:
                     location.moveto(kwargs['move_to'])
                 else:
-                    raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
+                    raise InvalidArgumentError(
+                        'Text#center(): expected a tuple/Location or two numbers (x, y).'
+                    )
 
             if 'x' in kwargs:
                 if type(kwargs['x']) is float or type(kwargs['x']) is int:
                     location.x(kwargs['x'])
                 else:
-                    raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
+                    raise InvalidArgumentError(
+                        'Text#center(): expected a tuple/Location or two numbers (x, y).'
+                    )
             if 'y' in kwargs:
                 if type(kwargs['y']) is float or type(kwargs['y']) is int:
                     location.y(kwargs['y'])
                 else:
-                    raise InvalidArgumentError(".center() requires either a Location/tuple or two numbers!")
+                    raise InvalidArgumentError(
+                        'Text#center(): expected a tuple/Location or two numbers (x, y).'
+                    )
 
         return self._center(location)
 
@@ -4731,7 +3229,12 @@ class Text(CustomRenderable):
 
     def vertices(self) -> list:
         """
-        Get the vertices of a Rectangle superposed in the same transform of the Text
+        Return the four transformed corners of the Text's bounding rectangle.
+
+        At zero rotation the order is top-left, top-right, bottom-right,
+        bottom-left. Rotation preserves those corner identities and their
+        clockwise order; the first point is not necessarily top-leftmost on
+        the screen.
 
         :return: a list of Locations
         """
@@ -4772,10 +3275,7 @@ class Text(CustomRenderable):
         if visible is not None:
             verify(visible, bool)
             self._visible = visible
-
-            state = tk.NORMAL if self._visible else tk.HIDDEN
-            self._screen._canvas.itemconfigure(self._ref, state=state)
-            # self.update()
+            self._invalidate_render()
 
         return self._visible
 
@@ -4788,7 +3288,7 @@ class Text(CustomRenderable):
         """
 
         if transform is not None:
-            raise UnsupportedError('This feature has yet to be implemented for Text')
+            raise UnsupportedError('Text#transform(): setting transforms is unsupported.')
 
         return self.width(), self.height(), self.rotation()
 
@@ -4805,147 +3305,63 @@ class Text(CustomRenderable):
                     rotation=self._angle, visible=self._visible)
 
     def _update_font(self):
-        # Handle font and decorations
-        decorations = ''
-        if self.bold():
-            decorations += 'bold '
-        if self.italic():
-            decorations += 'italic '
-        if self.underline():
-            decorations += 'underline '
-        if self.strikethrough():
-            decorations += 'overstrike '
-        font_data = (self.font(), -self.size(), decorations)
-
-        self._screen._canvas.itemconfigure(self._ref, font=font_data)
+        self._update_coords()
 
     def _update_coords(self):
-        """
-        Usually used to update x/y or vertices, but in this case we just update our width and height
-        """
+        # For Text this just refreshes width/height (position is handled elsewhere).
         self._check()
 
-        # Handle font and decorations
-        decorations = ''
-        if self.bold():
-            decorations += 'bold '
-        if self.italic():
-            decorations += 'italic '
-        if self.underline():
-            decorations += 'underline '
-        if self.strikethrough():
-            decorations += 'overstrike '
-
-        # we use negative font size to change from point font-size to pixel font-size.
-        font_data = (self.font(), -self.size(), decorations)
-
-        try:
-            true_width, true_height = self._calculate_transform(font_data)
-        except RuntimeError:
-            return
-
+        true_width, true_height = self._calculate_transform()
         self._width = true_width
         self._height = true_height * (self._text.count('\n') + 1)
-
-
+        self._invalidate_render()
 
     # noinspection PyProtectedMember
     def update(self) -> None:
         self._check()
-        # super().update() | JUST FOR RENDERABLES - DO NOT USE
-        # we are going to delete and re-add text to the screen. You cannot alter a text object.
-        old_ref = self._ref
+        self._update_coords()
 
-        # Handle font and decorations
-        decorations = ''
-        if self.bold():
-            decorations += 'bold '
-        if self.italic():
-            decorations += 'italic '
-        if self.underline():
-            decorations += 'underline '
-        if self.strikethrough():
-            decorations += 'overstrike '
-
-        # we use negative font size to change from point font-size to pixel font-size.
-        font_data = (self.font(), -self.size(), decorations)
-
-        state = tk.NORMAL if self._visible else tk.HIDDEN
-
-        try:
-            # import tkinter.font as tkfont
-            #
-            # font = tkfont.Font(font=font_data)
-            # true_width = font.measure(self._text)
-            # true_height = font.metrics('linespace')
-
-            try:
-                true_width, true_height = self._calculate_transform(font_data)
-            except RuntimeError:
-                return
-
-            hypotenuse = true_width / 2
-            radians = math.radians(self._angle)
-
-            dx = math.cos(radians) * hypotenuse
-            dy = math.sin(radians) * hypotenuse
-
-            real_x = (self.x() + (true_width / 2) - ((self._screen.width() / 2) + 1)) - dx
-            real_y = (self.y() - (self._screen.height() / 2)) - dy
-
-            self._ref = self._screen._screen.cv.create_text(real_x,
-                                                            real_y,
-                                                            text=self.text(),
-                                                            anchor=Text._anchor,
-                                                            justify=Text._aligns[self.align()],
-                                                            fill=self._screen._colorstr(self._color),
-                                                            font=font_data,
-                                                            state=state,
-                                                            angle=-self._angle)
-            self._screen._screen.cv.tag_lower(self._ref, old_ref)
-            self._screen._screen.cv.delete(old_ref)
-
-            self._width = true_width
-            self._height = true_height * (self._text.count('\n') + 1)
-        except (tk.TclError, AttributeError):
-            pass
-
-    def _calculate_transform(self, font_data):
-        import tkinter.font as tkfont
-        lines = self._text.split('\n')
-        true_width = 0
-
-        font = tkfont.Font(font=font_data)
-        for line in lines:
-            true_width = max(font.measure(line), true_width)
-        true_height = font.metrics('linespace')
-
-        return true_width, true_height
+    def _calculate_transform(self):
+        return self._screen._call_backend(
+            'measure_text',
+            self._text,
+            self._font,
+            self._size,
+            self._bold,
+            self._italic,
+        )
 
 # == NON RENDERABLES == #
 
 
 class Line(Object):
+    """A straight segment between two points on a Screen.
+
+    Supply four coordinates, as in ``Line(screen, 0, 0, 100, 50)``, or two
+    points, as in ``Line(screen, (0, 0), (100, 50))``. Each point can be a
+    tuple or a :class:`~pydraw.location.Location`.
+    """
+
+    _PEN_SUPPORTED = False
+
     def __init__(self, screen: Screen, *args, color: Color = Color('black'), thickness: int = 1, dashes=None,
                  visible: bool = True):
-        super().__init__(screen)
-        self._screen = screen
-
-        if len(args) >= 2:
-            if len(args) >= 4 and [type(arg) is float or type(arg) is int for arg in args[0:4]]:
-                self._pos1 = Location(args[0], args[1])
-                self._pos2 = Location(args[2], args[3])
-                excess = args[4:]
-            elif [type(arg) is tuple or type(arg) is Location for arg in args[0:2]]:
-                self._pos1 = Location(args[0][0], args[0][1])
-                self._pos2 = Location(args[1][0], args[1][1])
-                excess = args[2:]
+        if len(args) >= 4 and all(type(arg) is float or type(arg) is int for arg in args[0:4]):
+            self._pos1 = Location(args[0], args[1])
+            self._pos2 = Location(args[2], args[3])
+            excess = args[4:]
+        elif len(args) >= 2 and all(type(arg) is tuple or type(arg) is Location for arg in args[0:2]):
+            self._pos1 = Location(args[0])
+            self._pos2 = Location(args[1])
+            excess = args[2:]
         else:
             raise InvalidArgumentError(
-                'Incorrect Argumentation: Line requires either two Locations, tuples, or four '
-                'numbers (x1, y1, x2, y2).')
+                'Line(): expected two tuples/Locations or four numbers (x1, y1, x2, y2).'
+            )
 
-        if len(excess) > 0:  # noqa
+        if len(excess) > 4:
+            raise InvalidArgumentError('Line(): too many positional arguments.')
+        if len(excess) > 0:
             count = 0
             for arg in excess:
                 if count == 0:
@@ -4955,7 +3371,6 @@ class Line(Object):
                     verify(arg, int)
                     thickness = arg
                 elif count == 2:
-                    verify(arg, (int, tuple))
                     dashes = arg
                 elif count == 3:
                     verify(arg, bool)
@@ -4967,25 +3382,72 @@ class Line(Object):
         self._dashes = dashes
         self._visible = visible
 
-        verify(color, Color, thickness, int, dashes, (int, tuple), visible, bool)
+        Color._require_solid(color, 'Line()')
+        verify(thickness, int, visible, bool)
+        if dashes is not None:
+            self._validate_dashes(dashes, 'Line()')
 
-        state = tk.NORMAL if self._visible else tk.HIDDEN
+        # Register only after both endpoints and all style arguments validate.
+        super().__init__(screen)
+        self._update_angle()
+        self._render_id = self._screen._register_render_source(self._render_node)
+        self._ref = self._render_id
 
-        if dashes is not None and type(dashes) is not tuple:
-            self._dashes = (dashes, dashes)
+    def _render_node(self):
+        dash = self._dashes
+        if dash is not None and type(dash) is not tuple:
+            dash = (dash, dash)
+        return PolylineNode(
+            self._render_id,
+            (
+                (self._pos1.x(), self._pos1.y()),
+                (self._pos2.x(), self._pos2.y()),
+            ),
+            self._color.rgb(),
+            self._thickness,
+            dash,
+            self._visible,
+            'butt',
+            False,
+        )
 
-        # noinspection PyProtectedMember
-        self._ref = self._screen._screen.cv.create_line(self._pos1.x() - screen.width() / 2,
-                                                        self._pos1.y() - screen.height() / 2,
-                                                        self._pos2.x() - screen.width() / 2,
-                                                        self._pos2.y() - screen.height() / 2,
-                                                        fill=self._screen._screen._colorstr(self._color.__value__()),
-                                                        width=self._thickness, dash=self._dashes, state=state)
+    def _invalidate_render(self):
+        self._invalidate_compounds()
+        self._screen._invalidate_render(self._render_id)
 
-        # Set angle
-        theta = math.atan2(self.pos1().y() - self.pos2().y(), self.pos1().x() - self.pos2().x())
-        theta = math.degrees(theta)
-        self._angle = theta
+    def _restore_render(self):
+        self._screen._register_render_source(self._render_node, self._render_id)
+
+    def x(self, x: float = None) -> NoReturn:
+        """A line has two endpoints. Reading or setting its x coordinate raises ``UnsupportedError``.
+
+        Read ``line.pos1().x()``, ``line.pos2().x()``, or ``line.center().x()``.
+        Set an endpoint with ``line.moveto(x1=50)`` or ``line.moveto(x2=50)``.
+        """
+        raise UnsupportedError(
+            'Line#x(): use pos1().x(), pos2().x(), or center().x(). '
+            'Set an endpoint with moveto(x1=...) or moveto(x2=...).'
+        )
+
+    def y(self, y: float = None) -> NoReturn:
+        """A line has two endpoints. Reading or setting its y coordinate raises ``UnsupportedError``.
+
+        Read ``line.pos1().y()``, ``line.pos2().y()``, or ``line.center().y()``.
+        Set an endpoint with ``line.moveto(y1=50)`` or ``line.moveto(y2=50)``.
+        """
+        raise UnsupportedError(
+            'Line#y(): use pos1().y(), pos2().y(), or center().y(). '
+            'Set an endpoint with moveto(y1=...) or moveto(y2=...).'
+        )
+
+    @_overload
+    def pos1(self) -> Location: ...
+
+    @_overload
+    def pos1(self, __location: Union[Location, Tuple[float, float]]) -> Location: ...
+
+    @_overload
+    def pos1(self, __x: float, __y: float) -> Location: ...
 
     def pos1(self, *args) -> Location:
         """
@@ -4996,19 +3458,27 @@ class Line(Object):
         """
 
         if len(args) != 0:
-            if len(args) == 1 and type(args[0]) is Location or type(args[0]) is tuple:
-                self._pos1 = Location(args[0][0], args[0][1])
-            elif len(args) == 2 and [(type(arg) is float or type(arg) is int for arg in args)]:
+            if len(args) == 1 and (type(args[0]) is Location or type(args[0]) is tuple):
+                self._pos1 = Location(args[0])
+            elif len(args) == 2 and all(type(arg) is float or type(arg) is int for arg in args):
                 self._pos1 = Location(args[0], args[1])
             else:
-                raise TypeError('Incorrect Argumentation: Requires either a location, tuple, or two numbers.')
+                raise InvalidArgumentError(
+                    'Line#pos1(): expected a Location, (x, y) tuple, or two numbers.'
+                )
 
-        self._screen._canvas.coords(self._ref, [self._pos1.x() - self._screen.width() / 2,
-                                                        self._pos1.y() - self._screen.height() / 2,
-                                                        self._pos2.x() - self._screen.width() / 2,
-                                                        self._pos2.y() - self._screen.height() / 2])
-        # self.update()
+            self._update_angle()
+            self._invalidate_render()
         return self._pos1
+
+    @_overload
+    def pos2(self) -> Location: ...
+
+    @_overload
+    def pos2(self, __location: Union[Location, Tuple[float, float]]) -> Location: ...
+
+    @_overload
+    def pos2(self, __x: float, __y: float) -> Location: ...
 
     def pos2(self, *args) -> Location:
         """
@@ -5019,150 +3489,189 @@ class Line(Object):
         """
 
         if len(args) != 0:
-            if len(args) == 1 and type(args[0]) is Location or type(args[0]) is tuple:
-                self._pos2 = Location(args[0][0], args[0][1])
-                self.update()
-            elif len(args) == 2 and (type(arg) is float or type(arg) is int for arg in args):
+            if len(args) == 1 and (type(args[0]) is Location or type(args[0]) is tuple):
+                self._pos2 = Location(args[0])
+            elif len(args) == 2 and all(type(arg) is float or type(arg) is int for arg in args):
                 self._pos2 = Location(args[0], args[1])
-                self.update()
             else:
-                raise TypeError('Incorrect Argumentation: Requires either a location, tuple, or two numbers.')
+                raise InvalidArgumentError(
+                    'Line#pos2(): expected a Location, (x, y) tuple, or two numbers.'
+                )
 
-        self._screen._canvas.coords(self._ref, [self._pos1.x() - self._screen.width() / 2,
-                                                self._pos1.y() - self._screen.height() / 2,
-                                                self._pos2.x() - self._screen.width() / 2,
-                                                self._pos2.y() - self._screen.height() / 2])
-        # self.update()
+            self._update_angle()
+            self._invalidate_render()
         return self._pos2
+
+    @_overload
+    def move(self, dx: float, dy: float) -> None: ...
+
+    @_overload
+    def move(self, location: Location) -> None: ...
+
+    @_overload
+    def move(self, dxy: Tuple[float, float]) -> None: ...
+
+    @_overload
+    def move(self, *, dx: float = ..., dy: float = ...) -> None: ...
 
     def move(self, *args, **kwargs) -> None:
         """
-        Move both endpoints by the same dx and dy
+        Move one or both endpoints by a delta.
 
         Can take either a tuple, Location, or two numbers (dx, dy)
 
         :param dx: the distance x to move
         :param dy: the distance y to move
-        :param point: affect only one of the endpoints options: (1, 2), default=0 (Must be 1 or 2)
+        :param point: endpoint to affect: ``1`` moves ``pos1``, ``2`` moves
+            ``pos2``, and ``0`` (the default) moves both endpoints.
         :return: None
         """
 
-        diff = (0, 0)
-
-        # Basically we don't have an empty tuple at the start.
-        if len(args) > 0 and (type(args[0]) is float or type(args[0]) is int or type(args[0]) is Location or
-                              type(args[0]) is tuple and not len(args[0]) == 0):
-            if len(args) == 1 and type(args[0]) is tuple or type(args[0]) is Location:
-                diff = (args[0][0], args[0][1])
-            elif len(args) == 2 and [type(arg) is float or type(arg) is int for arg in args]:
-                diff = (args[0], args[1])
-            else:
-                raise InvalidArgumentError('Object#move() must take either a tuple/location or two numbers (dx, dy)!')
-
-        for (name, value) in kwargs.items():
-            if len(kwargs) == 0 or type(value) is not int and type(value) is not float:
-                raise InvalidArgumentError('Object#move() must take either a tuple/location '
-                                           'or two numbers (dx, dy)!')
-
-            if name.lower() == 'dx':
-                diff = (value, diff[1])
-            if name.lower() == 'dy':
-                diff = (diff[0], value)
-
-        if 'point' in kwargs:
-            point = kwargs['point']
-            verify(point, int)
-            if point == 1:
-                self._pos1.move(diff[0], diff[1])
-            elif point == 2:
-                self._pos2.move(diff[0], diff[1])
-            elif point != 0:
-                raise InvalidArgumentError('You must pass either 1 or 2 in as a point, or 0 for both points!')
+        if not args:
+            diff = (0, 0)
+        elif len(args) == 1 and type(args[0]) in (tuple, Location):
+            diff = Location(args[0])
+        elif len(args) == 2 and all(type(arg) in (int, float) for arg in args):
+            diff = args
         else:
+            raise InvalidArgumentError(
+                'Line#move(): expected a tuple/Location or two numbers (dx, dy).'
+            )
+
+        verify_keywords(kwargs, ('dx', 'dy', 'point'), 'Line#move()', case_sensitive=False)
+        point = 0
+        for (name, value) in kwargs.items():
+            if type(value) is not int and type(value) is not float:
+                raise InvalidArgumentError(
+                    'Line#move(): expected a tuple/Location or two numbers (dx, dy).'
+                )
+
+            name = name.lower()
+            if name == 'dx':
+                diff = (value, diff[1])
+            elif name == 'dy':
+                diff = (diff[0], value)
+            elif name == 'point':
+                point = value
+
+        verify(point, int)
+        if point == 1:
+            self._pos1.move(diff[0], diff[1])
+        elif point == 2:
+            self._pos2.move(diff[0], diff[1])
+        elif point == 0:
             self._pos1.move(diff[0], diff[1])
             self._pos2.move(diff[0], diff[1])
+        else:
+            raise InvalidArgumentError('Line#move(): point must be 0, 1, or 2.')
 
-        self._screen._canvas.coords(self._ref, [self._pos1.x() - self._screen.width() / 2,
-                                                self._pos1.y() - self._screen.height() / 2,
-                                                self._pos2.x() - self._screen.width() / 2,
-                                                self._pos2.y() - self._screen.height() / 2])
-        # self.update()
+        if point != 0:
+            self._update_angle()
+
+        self._invalidate_render()
+
+    @_overload
+    def moveto(self, __pos1: Union[Location, Tuple[float, float]],
+               __pos2: Union[Location, Tuple[float, float]]) -> None: ...
+
+    @_overload
+    def moveto(self, __x1: float, __y1: float, __x2: float, __y2: float) -> None: ...
+
+    @_overload
+    def moveto(self, *, pos1: Union[Location, Tuple[float, float]] = ...,
+               pos2: Union[Location, Tuple[float, float]] = ...,
+               x1: float = ..., y1: float = ..., x2: float = ..., y2: float = ...) -> None: ...
 
     def moveto(self, *args, **kwargs) -> None:
-        """
-        Move both of the endpoints to new locations.
+        """Set endpoints using two points, four coordinates, or named components."""
+        verify_keywords(kwargs, ('pos1', 'pos2', 'x1', 'y1', 'x2', 'y2'),
+                        'Line#moveto()', case_sensitive=False)
+        # Validate the entire change before modifying either endpoint.
+        if len(args) == 2 and all(type(arg) in (tuple, Location) for arg in args):
+            first, second = Location(args[0]), Location(args[1])
+        elif len(args) == 4 and all(type(arg) in (int, float) for arg in args):
+            first, second = Location(*args[:2]), Location(*args[2:])
+        elif not args and kwargs:
+            first, second = self._pos1.clone(), self._pos2.clone()
+        else:
+            raise InvalidArgumentError('Line#moveto(): expected two points or four coordinates.')
 
-        :param args: Either two locations, tuples, or four numbers (x1, y1, x2, y2).
-        :return: None
-        """
+        for key, value in kwargs.items():
+            key = key.lower()
+            if key == 'pos1':
+                first = Location(value)
+            elif key == 'pos2':
+                second = Location(value)
+            elif type(value) not in (int, float):
+                raise InvalidArgumentError(f'Line#moveto(): {key} must be a number.')
+            elif key == 'x1':
+                first.x(value)
+            elif key == 'y1':
+                first.y(value)
+            elif key == 'x2':
+                second.x(value)
+            elif key == 'y2':
+                second.y(value)
 
-        if len(args) == 2 and (type(arg) is tuple or type(arg) is Location for arg in args):
-            self._pos1.moveto(args[0][0], args[0][1])
-            self._pos2.moveto(args[1][0], args[1][1])
-        elif len(args) == 4 and (type(arg) is int or type(arg) is float for arg in args):
-            self._pos1.moveto(args[0], args[1])
-            self._pos2.moveto(args[2], args[3])
-        elif len(kwargs) == 0:
-            raise TypeError('Incorrect Argumentation: Requires either two locations, tuples, or four numbers (x1, y1, '
-                            'x2, y2)')
+        self._pos1.moveto(first)
+        self._pos2.moveto(second)
+        self._update_angle()
+        self._invalidate_render()
 
-        if len(kwargs.keys()) > 0:
-            for key, value in kwargs.items():
-                if key.lower() == 'pos1' and type(value) is tuple or type(value) is Location:
-                    pos1 = value
-                    verify(pos1[0], (float, int), pos1[1], (float, int))
-                    self._pos1 = Location(pos1[0], pos1[1])
-                elif key.lower() == 'pos2' and type(value) is tuple or type(value) is Location:
-                    pos2 = value
-                    verify(pos2[0], (float, int), pos2[1], (float, int))
-                    self._pos2 = Location(pos2[0], pos2[1])
-                elif key.lower() == 'x1' and type(value) is float or type(value) is int:
-                    self._pos1.x(value)
-                elif key.lower() == 'y1' and type(value) is float or type(value) is int:
-                    self._pos1.y(value)
-                elif key.lower() == 'x2' and type(value) is float or type(value) is int:
-                    self._pos2.x(value)
-                elif key.lower() == 'y2' and type(value) is float or type(value) is int:
-                    self._pos2.y(value)
-        elif len(args) == 0:
-            raise TypeError('Incorrect Argumentation: Requires either two locations, tuples, or four numbers (x1, y1, '
-                            'x2, y2)')
+    @_overload
+    def lookat(self, location: Union[Location, Tuple[float, float]], point: int = ...) -> None: ...
 
-        self._screen._canvas.coords(self._ref, [self._pos1.x() - self._screen.width() / 2,
-                                                self._pos1.y() - self._screen.height() / 2,
-                                                self._pos2.x() - self._screen.width() / 2,
-                                                self._pos2.y() - self._screen.height() / 2])
-        # self.update()
+    @_overload
+    def lookat(self, x: float, y: float, point: int = ...) -> None: ...
 
-    # noinspection PyUnusedLocal
-    # TODO: Allow for point specification (center)
     def lookat(self, *args, **kwargs) -> None:
         """
-        Make the line look at the given point by moving the second point.
+        Rotate the line toward a target while preserving its length.
+
+        ``point=2`` (the default) keeps ``pos1`` as the pivot and aims
+        ``pos2`` at the target. ``point=1`` keeps ``pos2`` as the pivot and
+        aims ``pos1`` at the target.
 
         :return: None
         """
 
+        verify_keywords(kwargs, ('point',), 'Line#lookat()', case_sensitive=False)
         point = 2
+        positional_point = False
 
         if len(args) >= 1 and (type(args[0]) is tuple or type(args[0]) is Location):
-            location = Location(args[0][0], args[0][1])
-
-            if len(args) > 1 and type(args[1]) is int:
+            if len(args) > 2:
+                raise InvalidArgumentError('Line#lookat(): too many positional arguments.')
+            location = Location(args[0])
+            if len(args) == 2:
+                if type(args[1]) is not int:
+                    raise InvalidArgumentError('Line#lookat(): point must be an int.')
                 point = args[1]
-        elif len(args) >= 2 and (type(arg) is float or type(arg) is int for arg in args[:2]):
+                positional_point = True
+        elif len(args) >= 2 and all(type(arg) is float or type(arg) is int for arg in args[:2]):
+            if len(args) > 3:
+                raise InvalidArgumentError('Line#lookat(): too many positional arguments.')
             location = Location(args[0], args[1])
-
-            if len(args) > 2 and type(args[2]) is int:
+            if len(args) == 3:
+                if type(args[2]) is not int:
+                    raise InvalidArgumentError('Line#lookat(): point must be an int.')
                 point = args[2]
+                positional_point = True
         else:
-            raise InvalidArgumentError('You must pass either two numbers (x, y), or a tuple/Location!')
+            raise InvalidArgumentError(
+                'Line#lookat(): expected a tuple/Location or two numbers (x, y).'
+            )
 
-        if 'point' in kwargs:
-            if type(kwargs['point']) is not int:
-                raise InvalidArgumentError('Point must be an int.')
+        for name, value in kwargs.items():
+            if positional_point:
+                raise InvalidArgumentError(
+                    "Line#lookat(): got multiple values for argument 'point'."
+                )
+            if type(value) is not int:
+                raise InvalidArgumentError('Line#lookat(): point must be an int.')
 
-            point = kwargs['point']
+            if name.lower() == 'point':
+                point = value
 
         # so now we have a location, but we need to shorten it to be the same length of our line right now.
         # slope = (self.pos2().y() - self.pos1().y()) / (self.pos2.x() - self.pos1.x())
@@ -5183,9 +3692,10 @@ class Line(Object):
             theta = math.atan2(self.pos2().y() - location.y(), self.pos2().x() - location.x()) \
                     - math.atan2(self.pos2().y() - self.pos1().y(), self.pos2().x() - self.pos1().x())
         else:
-            raise InvalidArgumentError('Point is not 1 or 2! (2 by default)')
+            raise InvalidArgumentError('Line#lookat(): point must be 1 or 2.')
 
-        self.rotate(math.degrees(theta))
+        pivot = 1 if point == 2 else 2
+        self.rotate(math.degrees(theta), point=pivot)
 
     def rotation(self, angle: float = None):
         """
@@ -5195,10 +3705,11 @@ class Line(Object):
         :return: the angle of the line
         """
 
-        # theta = math.atan2(self.pos1().y() - self.pos2().y(), self.pos1().x() - self.pos2().x())
-        # theta = math.degrees(theta)
-
         if angle is not None:
+            if type(angle) not in (int, float):
+                raise InvalidArgumentError(
+                    f'Line#rotation(): expected a number, received {angle!r}.'
+                )
             self.rotate(angle - self._angle)
 
         return self._angle
@@ -5211,6 +3722,13 @@ class Line(Object):
         :param point: the point to serve as the origin.
         :return: the new angle
         """
+
+        if type(angle_diff) not in (int, float):
+            raise InvalidArgumentError(
+                f'Line#rotate(): expected a number for angle_diff, received {angle_diff!r}.'
+            )
+        if type(point) is not int or point not in (1, 2):
+            raise InvalidArgumentError('Line#rotate(): point must be 1 or 2.')
 
         origin = self._pos1 if point == 1 else self._pos2
         point = self._pos2 if point == 1 else self._pos1
@@ -5227,22 +3745,45 @@ class Line(Object):
         new_y = (old_x * sine + old_y * cosine) + origin.y()
 
         point.moveto(new_x, new_y)
-        self._screen._canvas.coords(self._ref, [self._pos1.x() - self._screen.width() / 2,
-                                                self._pos1.y() - self._screen.height() / 2,
-                                                self._pos2.x() - self._screen.width() / 2,
-                                                self._pos2.y() - self._screen.height() / 2])
+        self._invalidate_render()
 
         self._angle += angle_diff
         return self._angle
 
-    def location(self) -> tuple:
-        """
-        Returns the locations of both the endpoints
+    def _update_angle(self) -> float:
+        """Recalculate the angle from the current endpoint locations."""
 
-        :return: the locations of both the endpoints
-        """
+        theta = math.atan2(
+            self._pos1.y() - self._pos2.y(),
+            self._pos1.x() - self._pos2.x(),
+        )
+        self._angle = math.degrees(theta)
+        return self._angle
+
+    def location(self) -> tuple:
+        """Return both endpoints as a tuple. Use :meth:`center` for their midpoint."""
 
         return self._pos1, self._pos2
+
+    def center(self) -> Location:
+        """Return the midpoint between :meth:`pos1` and :meth:`pos2`.
+
+        Each call returns a new :class:`~pydraw.location.Location`. Moving
+        that location leaves the endpoints unchanged. Call ``center()`` again
+        after moving or rotating the line to get its new midpoint.
+
+        .. code-block:: python
+
+            line = Line(screen, 0, 0, 100, 50)
+            midpoint = line.center()
+            print(midpoint.x(), midpoint.y())  # 50.0 25.0
+
+        .. versionadded:: 3.0
+        """
+        return Location(
+            (self._pos1.x() + self._pos2.x()) / 2,
+            (self._pos1.y() + self._pos2.y()) / 2,
+        )
 
     def length(self) -> float:
         """
@@ -5266,11 +3807,13 @@ class Line(Object):
         """
 
         if color is not None:
-            verify(color, Color)
-            self._color = color
+            Color._require_solid(color, 'Line.color()')
 
-            self._screen._canvas.itemconfigure(self._ref, fill=self._screen._colorstr(self._color))
-            # self.update()
+            if self._color == color:
+                return self._color
+
+            self._color = color
+            self._invalidate_render()
 
         return self._color
 
@@ -5285,33 +3828,42 @@ class Line(Object):
         if thickness is not None:
             verify(thickness, int)
             self._thickness = thickness
-            self._screen._canvas.itemconfigure(self._ref, width=self._thickness)
-            # self.update()
+            self._invalidate_render()
 
         return self._thickness
 
+    @staticmethod
+    def _validate_dashes(pattern, method):
+        # Tk represents each dash and gap as an unsigned, nonzero byte.
+        lengths = pattern if type(pattern) is tuple else (pattern,)
+        if not lengths or any(type(length) is not int or not 1 <= length <= 255 for length in lengths):
+            raise InvalidArgumentError(
+                f'{method}: dash and gap lengths must be integers from 1 to 255 pixels. '
+                f'Received {pattern!r}.'
+            )
+
     def dashes(self, dashes: Union[int, tuple] = None) -> Union[int, tuple]:
         """
-        Retrieve or enable/disable the dashes for the line
+        Get or set the line's dash pattern.
+
+        An integer is a symmetric dash-and-gap length; an ``(on, off)`` tuple
+        supplies the dash and gap lengths in pixels. Each length must be an
+        integer from 1 through 255. When no pattern has been configured, the
+        getter returns ``None`` and the line is solid. The backend may choose
+        the closest supported pattern.
 
         On systems which support only a limited set of dash patterns, the dash pattern will be displayed as the closest
         dash pattern that is available. For example, on Windows only a few dash patterns are available, most of which
         do not allow for special dash-spacing (if passing in a tuple).
 
-        :param dashes: the visibility to set to, if any
-        :return: the toggle-state of dashes
+        :param dashes: an integer or dash/gap tuple to set, if any
+        :return: the configured pattern, or ``None``
         """
 
         if dashes is not None:
-            verify(dashes, (int, tuple))
-
-            if type(dashes) == tuple:
-                for dash in dashes:
-                    verify(dash, int)
-
+            self._validate_dashes(dashes, 'Line.dashes()')
             self._dashes = dashes
-            self._screen._canvas.itemconfigure(self._ref, dash=self._dashes)
-            # self.update()
+            self._invalidate_render()
 
         return self._dashes
 
@@ -5326,23 +3878,20 @@ class Line(Object):
         if visible is not None:
             verify(visible, bool)
             self._visible = visible
-
-            state = tk.NORMAL if self._visible else tk.HIDDEN
-            self._screen._canvas.itemconfigure(self._ref, state=state)
-            # self.update()
+            self._invalidate_render()
 
         return self._visible
 
     def transform(self, transform: tuple = None):
         """
-        Copy the line's length and angle!
+        Return the line's current length in pixels and angle in degrees.
 
-        :param transform:
-        :return:
+        :param transform: Omit this argument. Setting a line transform is unsupported.
+        :return: A tuple of ``(length, rotation)``.
         """
 
         if transform is not None:
-            raise UnsupportedError('This feature has yet to be implemented!')
+            raise UnsupportedError('Line#transform(): setting transforms is unsupported.')
 
         return self.length(), self.rotation()
 
@@ -5358,9 +3907,11 @@ class Line(Object):
 
     def intersects(self, obj) -> bool:
         """
-        Check if a line intersects with another line or Renderable
+        Check if a line intersects with another line, Renderable, or sequence
+        of ``Location`` vertices. Touching an edge or lying entirely inside
+        a shape counts as an intersection, even when its fill is off.
 
-        :param obj: Line, Renderable, or List/Tuple
+        :param obj: Line, Renderable, or list/tuple containing Locations
         :return: Whether the line intersects with the object
         """
 
@@ -5373,10 +3924,15 @@ class Line(Object):
         elif type(obj) == list or type(obj) == tuple:
             shape2 = obj
         else:
-            raise InvalidArgumentError('Line.intersects() accepts only: Lines, Renderables, Lists or Tuples')
+            raise InvalidArgumentError(
+                f'Line#intersects(): expected a Line, Renderable, list, or tuple; '
+                f'received {type(obj)} ({obj!r}).'
+            )
 
         if len(shape2) < 2:
-            raise InvalidArgumentError('Passed object did not have more than 1 vertex!')
+            raise InvalidArgumentError(
+                'Line#intersects(): expected at least two vertices.'
+            )
 
         # Orientation method that will determine if it is a triangle (and in what direction [cc or ccw]) or a line.
         def orientation(point1: Location, point2: Location, point3: Location) -> str:
@@ -5437,8 +3993,11 @@ class Line(Object):
                 orientation3 = orientation(edge2[0], edge2[1], edge1[0])
                 orientation4 = orientation(edge2[0], edge2[1], edge1[1])
 
-                # If orientations 1 and 2 are different as well as 3 and 4 then they intersect!
-                if orientation1 != orientation2 and orientation3 != orientation4:
+                # If orientations 1 and 2 are strictly opposite (both non-co-linear) as well as 3 and 4,
+                # then the segments cross. A plain != would treat a co-linear result as a crossing and
+                # mis-fire on floating-point-collinear edges that don't actually touch.
+                if orientation1 != orientation2 and orientation1 != 'co-linear' and orientation2 != 'co-linear' \
+                        and orientation3 != orientation4 and orientation3 != 'co-linear' and orientation4 != 'co-linear':
                     return True
 
                 # There's some special cases we should check where a point from one segment is on the other segment
@@ -5454,30 +4013,13 @@ class Line(Object):
                 if orientation4 == 'co-linear' and point_on_segment(edge2[0], edge1[1], edge2[1]):
                     return True
 
-        # If none of the above conditions were ever met we just return False. Hopefully we are correct xD.
+        # With no edge crossings, a segment can still lie entirely inside.
+        if len(shape2_edges) >= 3:
+            vertices = [(v.x(), v.y()) for v in shape2[:-1]]
+            return Renderable._contains_point(vertices, self._pos1.x(), self._pos1.y())
         return False
 
     # noinspection PyProtectedMember
     def update(self):
         self._check()
-
-        try:
-            old_ref = self._ref
-
-            if self._dashes is not None and type(self._dashes) is not tuple:
-                self._dashes = (self._dashes, self._dashes)
-
-            state = tk.NORMAL if self._visible else tk.HIDDEN
-            self._ref = self._screen._screen.cv.create_line(self._pos1.x() - self._screen.width() / 2,
-                                                            self._pos1.y() - self._screen.height() / 2,
-                                                            self._pos2.x() - self._screen.width() / 2,
-                                                            self._pos2.y() - self._screen.height() / 2,
-                                                            fill=self._screen._colorstr(self.color()),
-                                                            width=self._thickness, dash=self._dashes, state=state)
-
-            self._screen._screen.cv.tag_lower(self._ref, old_ref)
-            self._screen._screen.cv.delete(old_ref)
-
-            # self._screen._screen.cv.update()
-        except tk.TclError:
-            pass  # Just catch TclErrors and throw them out.
+        self._invalidate_render()
