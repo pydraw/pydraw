@@ -17,7 +17,7 @@ teach, and useful beyond the first lesson.
 - Regular shapes and custom polygons
 - Precise `.overlaps()` and `.contains()` methods for Renderables
 - Dedicated `Location` (Vector2D) and `Color` classes
-- Support for tuples and Locations throughout the API, including constructors
+- API accepts tuples and `Location` instances throughout
 - Designed to be learned, taught, and extended
 
 ## Getting Started
@@ -92,7 +92,7 @@ def keydown(key):
 def keyup(key):
     print('For when you really just gotta stop moving, keyup is here to save you.')
 
-# All of the above methods must be defined above this statement (because Python):
+# All of the above methods must be defined above this statement:
 screen.listen()
 
 
@@ -258,7 +258,7 @@ Running `python tools/compile.py` from the repository root creates the single-fi
 
 ## License
 
-pyDraw is available under the [MIT License](https://github.com/pydraw/pydraw/blob/5bc57dcd02c16924cd9775cc3908a116ca960a55/LICENSE.md).
+pyDraw is available under the [MIT License](https://github.com/pydraw/pydraw/blob/master/LICENSE.md).
 
 Third-party components and examples that carry their own license notices remain
 subject to those notices.

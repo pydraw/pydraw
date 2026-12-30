@@ -239,6 +239,10 @@ is also shipped with the package, so supporting IDEs can show completion and met
 
 ## Extending pyDraw
 
+The normal drawing API lives at the package root. If you are building a new platform backend,
+the lower-level contracts are kept in `pydraw.runtime`, `pydraw.render`, and `pydraw.events`.
+This keeps the beginner-facing API small without closing off the internals meant for extension.
+
 Custom drawing objects can build on `Object`, `Renderable`, `CustomRenderable`, or
 `CustomPolygon`, depending on how much of pyDraw's geometry behavior they need.
 
