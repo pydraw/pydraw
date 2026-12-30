@@ -2,7 +2,7 @@ name: Tk window shutdown
 
 on:
   push:
-    branches: [render-shutdown]
+    branches: [master, render-shutdown]
   pull_request:
   workflow_dispatch:
 

@@ -3778,7 +3778,7 @@ class Line(Object):
             midpoint = line.center()
             print(midpoint.x(), midpoint.y())  # 50.0 25.0
 
-        .. versionadded:: 3.0a2
+        .. versionadded:: 3.0
         """
         return Location(
             (self._pos1.x() + self._pos2.x()) / 2,
