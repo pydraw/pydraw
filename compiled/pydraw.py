@@ -5,7 +5,8 @@ This library is a graphics-interface library designed to make graphics in Python
 easier and more simple. It was designed to be easy to teach/learn and to utilize
 some of the basic concepts of OOP and functional programming in its setup.
 
-Documentation: https://docs.pydraw.graphics
+Documentation: https://pydraw.dev/docs
+Playground: https://pydraw.dev/play
 Source: https://github.com/pydraw/pydraw
 
 (Author: Noah Coetsee)

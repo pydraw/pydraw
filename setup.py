@@ -9,10 +9,15 @@ setuptools.setup(
     version="3.0",
     author="Noah Coetsee",
     author_email="noah@noahcoetsee.me",
-    description="A package designed to make graphics with Python simple and easy!",
+    description="A Python graphics library for drawing, animation and interactive games",
     long_description=long_description,
     long_description_content_type="text/markdown",
-    url="https://github.com/pydraw/pydraw",
+    url="https://pydraw.dev/",
+    project_urls={
+        "Documentation": "https://pydraw.dev/docs",
+        "Playground": "https://pydraw.dev/play",
+        "Source": "https://github.com/pydraw/pydraw",
+    },
     packages=setuptools.find_packages(exclude=("tests", "tests.*")),
     classifiers=[
         "Programming Language :: Python :: 3",

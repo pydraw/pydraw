@@ -1,12 +1,13 @@
-![pyDraw](https://pydraw.graphics/logo.png)
+[![pyDraw](https://pydraw.dev/logo.png)](https://pydraw.dev/)
 
 ![version](https://img.shields.io/pypi/v/pydraw)
 
-pyDraw is a graphics library built to keep drawing and input simple and synchronized.
+pyDraw is a Python graphics library for drawing shapes, handling keyboard and mouse
+input, and building small games. You can run it in the [pyDraw browser playground](https://pydraw.dev/play)
+without installing Python or creating an account, or install the package for desktop projects.
 
-It started as a replacement for turtle in computer science classrooms. It has grown quite
-a bit since then, but the goal is still the same: make graphics easy to learn, easy to
-teach, and useful beyond the first lesson.
+Originally built as a classroom alternative to Python Turtle, pyDraw lets you move
+individual shapes by name. For example, `player.move(20, 0)` moves the player 20 pixels to the right.
 
 ## Features
 
@@ -22,15 +23,23 @@ teach, and useful beyond the first lesson.
 
 ## Getting Started
 
-### Recommended
+### Run Python in your browser
+
+Follow the [five-minute Quick Start](https://pydraw.dev/docs/quick-start) to draw a scene
+and move a player with a key press. For a guided project, the free
+[Python Foundations course](https://pydraw.dev/learn/python-foundations) takes beginners
+from their first shape to a playable game in 20 lessons.
+
+[Teaching a class?](https://pydraw.dev/educators) A teacher with a verified account can
+open a workshop room. Students join by code or link and choose an alias without creating accounts.
+
+### Install pyDraw on your computer
 
 The easiest way to install pyDraw is from [PyPI](https://pypi.org/project/pydraw/):
 
 ```shell
 python -m pip install pydraw
 ```
-
-### Other Options
 
 You can also download the single-file `pydraw.py` from the
 [releases page](https://github.com/pydraw/pydraw/releases) and place it in your project's
@@ -232,8 +241,10 @@ line.lookat(another_location)  # SUPER NIFTY!
 ---
 
 ## Documentation
-The documentation is available at [pydraw.graphics](https://pydraw.graphics). Documentation
-is also shipped with the package, so supporting IDEs can show completion and method details.
+
+Browse the [pyDraw Quick Reference](https://pydraw.dev/docs) for examples or the
+[Python API reference](https://pydraw.dev/api/) for class and method details.
+The package also includes docstrings for editors that support inline help.
 
 ---
 
