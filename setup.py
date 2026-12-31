@@ -6,7 +6,7 @@ long_description = Path(__file__).with_name("README_pypi.md").read_text(encoding
 
 setuptools.setup(
     name="pydraw",
-    version="3.0",
+    version="3.0.post1",
     author="Noah Coetsee",
     author_email="noah@noahcoetsee.me",
     description="A Python graphics library for drawing, animation and interactive games",
